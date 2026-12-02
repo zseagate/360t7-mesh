@@ -89,6 +89,12 @@
     <b>诊断出口</b>：不切出口，测当前出口吞吐 + 各机场挂没挂（并行，~3s）——定位是节点慢还是机场挂。<br>
     <b>测节点速度</b>：临时切到指定节点测下载（默认当前出口），测完自动恢复；横向对比节点吞吐。<br>
     <b>测全部延迟</b>：各节点延迟（ms），挂=超时。下载为路由器侧经 7890，受节点和 CPU 限制。
+    <details style="margin-top:6px"><summary style="cursor:pointer;color:#3b82f6">诊断流程（点开）</summary>
+    <div style="margin-top:4px;line-height:1.6">
+      ① <b>诊断出口</b>：吞吐高→当前节点没问题，查别处；吞吐低+机场全挂→等恢复/换机场；吞吐低+有可用机场→切到可用机场→②<br>
+      ② <b>测节点速度</b>：切可用机场测吞吐；吞吐高→钉死该节点✓；吞吐低→机场内逐个测节点找最快，全慢则换机场回①<br>
+      ③ <b>测全部延迟</b>（辅助）：看哪些挂❌/哪些活✅，配合②先排除挂的，再对活的测吞吐
+    </div></details>
   </div>
   <div id="spd-fault-msg" class="msg" style="margin-top:8px"></div>
   <div id="speed-msg" class="msg" style="margin-top:8px"></div>
