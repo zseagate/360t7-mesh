@@ -475,7 +475,6 @@ async function testSpeed(name, btn) {
   loadModes();
 }
 $('delay-all').onclick = testDelay;
-$('speed-cur').onclick = () => testSpeed('');
 
 // 测速节点（定位故障）：不切换出口，测当前出口经代理吞吐 + 各机场组延迟
 async function spdFault() {
@@ -495,7 +494,15 @@ async function spdFault() {
   } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
 }
 $('spd-fault').onclick = spdFault;
-$('speed-cur').onclick = () => testSpeed('', null);
+// 测节点速度：互斥——跑测时禁用另两个按钮（测节点速度会切出口，必须独占），跑完恢复
+$('speed-cur').onclick = () => {
+  const ids = ['spd-fault', 'speed-cur', 'delay-all'];
+  ids.forEach(id => { const b = $(id); if (b) b.disabled = true; });
+  testSpeed('').finally(() => {
+    ids.forEach(id => { const b = $(id); if (b) b.disabled = false; });
+    loadModes();
+  });
+};
 
 loadInfo(); loadList(); loadModes(); loadAdblock(); loadProxy();
 </script>
