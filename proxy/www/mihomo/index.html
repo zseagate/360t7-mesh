@@ -81,14 +81,14 @@
 <div class="card">
   <h2>节点延迟 / 下载测速</h2>
   <div style="display:flex; gap:8px; flex-wrap:wrap">
-    <button class="ghost" id="spd-fault">测速节点（定位故障）</button>
-    <button class="ghost" id="speed-cur">测当前出口下载</button>
+    <button class="ghost" id="spd-fault">诊断出口（定位故障）</button>
+    <button class="ghost" id="speed-cur">测节点速度</button>
     <button class="ghost" id="delay-all">测全部节点延迟</button>
   </div>
   <div class="hint" style="margin-top:8px">
-    测速会临时把「Proxy」组切到目标节点，约 5–15 秒后自动恢复；期间全屋流量会短暂走该节点。<br>
-    延迟走 mihomo 的 HTTP 探测；下载为路由器侧经 7890 端口，受节点和路由器 CPU 共同限制。
-    「测速节点（定位故障）」不切换出口：测当前出口经代理的真实吞吐 + 各机场组延迟。
+    <b>诊断出口</b>：不切出口，测当前出口吞吐 + 各机场挂没挂（并行，~3s）——定位是节点慢还是机场挂。<br>
+    <b>测节点速度</b>：临时切到指定节点测下载（默认当前出口），测完自动恢复；横向对比节点吞吐。<br>
+    <b>测全部延迟</b>：各节点延迟（ms），挂=超时。下载为路由器侧经 7890，受节点和 CPU 限制。
   </div>
   <div id="spd-fault-msg" class="msg" style="margin-top:8px"></div>
   <div id="speed-msg" class="msg" style="margin-top:8px"></div>
