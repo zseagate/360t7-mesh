@@ -11,7 +11,6 @@
   :root { color-scheme: light dark; }
   body { font-family: -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
          max-width: 1080px; margin: 0 auto; padding: 24px 16px 60px; line-height: 1.6; }
-  /* 嵌入 LuCI iframe 时占满整宽 */
   body.embedded { max-width: 100%; padding: 12px 18px 32px; }
   body.embedded h1, body.embedded .sub { display: none; }
   body.embedded { padding-top: 8px; }
@@ -49,6 +48,8 @@
            background: #eef3ff; color: #2b6cff; margin-left: 6px; vertical-align: 1px; }
   .badge.off { background: #eee; color: #999; }
   .badge.rej { background: #fdeaea; color: #d9534f; }
+  .badge.ok2 { background: #e8f5e9; color: #2e9d4f; }
+  .badge.warn2 { background: #fff8e1; color: #b38600; }
   .row.hl { background: #fff7e6; }
   .links a { color: #2b6cff; text-decoration: none; font-size: 14px; margin-right: 16px; }
   .kv { font-size: 13px; }
@@ -56,6 +57,15 @@
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; }
   th { color: #888; font-weight: 600; font-size: 12px; }
+  .detail-row { padding: 4px 0 8px 16px; font-size: 12px; color: #666;
+                border-bottom: 1px dashed #e3e3e3; }
+  .detail-row span { margin-right: 12px; }
+  .detail-row b { color: #333; }
+  .log-box { max-height: 260px; overflow: auto; font-family: monospace; font-size: 12px;
+             background: #f8f8f8; border-radius: 6px; padding: 8px 10px; }
+  .log-box div { padding: 2px 0; border-bottom: 1px solid #eee; }
+  .log-box .err { color: #d9534f; }
+  .log-box .warn { color: #b38600; }
 </style>
 </head>
 <body>
@@ -70,6 +80,7 @@
   </div>
   <div class="hint" style="margin-top:8px">
     关闭后：停止 mihomo，并把 DNS 切回运营商（全屋走直连、广告拦截也同时失效）；再打开会自动恢复。
+    LAN 设备可手动挂 socks5 代理 <code>192.168.10.1:7890</code>（allow-lan 已开）。
   </div>
   <div id="proxy-msg" class="msg"></div>
 </div>
@@ -85,6 +96,18 @@
     内存 = mihomo 进程占用（设备 256MB，曾因堆峰值被 OOM 杀过）；运行时长自上次启动起算；
     DNS 链路验证 dnsmasq 上游是否指对。出口 IP：直连=走 WAN 的真实 IP，代理=当前出口节点位置。
   </div>
+  <!-- 全局模式 -->
+  <div style="margin-top:12px">
+    <div style="font-size:13px;color:#666;margin-bottom:6px">全局模式（mihomo 分流方式）</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="mini ghost" id="mode-rule">规则分流</button>
+      <button class="mini ghost" id="mode-global">全局代理</button>
+      <button class="mini ghost" id="mode-direct">全局直连</button>
+    </div>
+    <div class="hint" id="mode-msg" style="margin-top:4px"></div>
+  </div>
+  <!-- TUN/GeoIP 信息 -->
+  <div id="tun-info" class="hint" style="margin-top:10px"></div>
 </div>
 
 <div class="card">
@@ -109,7 +132,7 @@
   <div class="hint" style="margin-top:8px">
     <b>诊断出口</b>：不切出口，测当前出口吞吐 + 各机场挂没挂（并行，~3s）——定位是节点慢还是机场挂。<br>
     <b>测节点速度</b>：临时切到指定节点测下载（默认当前出口），测完自动恢复；横向对比节点吞吐。<br>
-    <b>测全部延迟</b>：各节点延迟（ms），挂=超时。结果支持过滤；每行「钉死」= 设为出口并记住（重启后保留）。
+    <b>测全部延迟</b>：各节点延迟（ms），挂=超时。结果支持过滤；每行「钉死」= 设为出口并记住（重启后保留）；点节点名展开详情。
     <details style="margin-top:6px"><summary style="cursor:pointer;color:#3b82f6">诊断流程（点开）</summary>
     <div style="margin-top:4px;line-height:1.6">
       ① <b>诊断出口</b>：吞吐高→当前节点没问题，查别处；吞吐低+机场全挂→等恢复/换机场；吞吐低+有可用机场→切到可用机场→②<br>
@@ -148,6 +171,35 @@
 </div>
 
 <div class="card">
+  <h2>连接管理</h2>
+  <div id="conn-status" class="hint">读取中…</div>
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap">
+    <button class="ghost" id="conn-refresh">刷新连接</button>
+    <button class="ghost" id="conn-close-all">关闭全部</button>
+  </div>
+  <div id="conn-list" style="margin-top:10px; max-height:300px; overflow:auto"></div>
+  <div class="hint">活跃连接来自 mihomo 实时 API（最多显示 50 条）；关闭单条连接可立即断开对应流量。</div>
+</div>
+
+<div class="card">
+  <h2>分流验证</h2>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <input id="verify-domain" placeholder="example.com（不要带 http://）" style="flex:1;min-width:200px" autocomplete="off">
+    <button class="ghost" id="verify-btn">验证</button>
+  </div>
+  <div id="verify-msg" class="msg"></div>
+  <div class="hint">分别经代理（7890）和直连测试同一域名，对比 HTTP 状态码与延迟——判断该域名走没走代理、是否可达。</div>
+</div>
+
+<div class="card">
+  <h2>日志</h2>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+    <button class="ghost" id="log-refresh">刷新日志</button>
+  </div>
+  <div id="log-box" class="log-box"><div class="empty">点击刷新查看最近 30 条 mihomo 日志</div></div>
+</div>
+
+<div class="card">
   <h2>订阅列表</h2>
   <div id="list"><div class="empty">加载中…</div></div>
 </div>
@@ -172,6 +224,24 @@
   <div id="backup-list" style="margin-top:10px"></div>
   <div id="backup-msg" class="msg"></div>
   <div class="hint">备份配置/订阅/密钥/规则（约 0.9MB），保留最近 5 份；内容一致自动跳过。</div>
+</div>
+
+<div class="card">
+  <h2>地区管理</h2>
+  <div id="region-list" style="margin-bottom:10px"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+    <div style="flex:1;min-width:120px">
+      <label>地区名</label>
+      <input id="region-name" placeholder="法国" autocomplete="off">
+    </div>
+    <div style="flex:2;min-width:180px">
+      <label>节点名正则</label>
+      <input id="region-regex" placeholder="France|FR" autocomplete="off">
+    </div>
+    <button class="ghost" id="region-add">添加</button>
+  </div>
+  <div id="region-msg" class="msg"></div>
+  <div class="hint">地区分组决定出口切换按钮；添加/删除后需重新生成配置（点添加会自动触发生成）。</div>
 </div>
 
 <div class="card">
@@ -225,14 +295,10 @@ async function loadModes() {
   try {
     const j = await api('?mode=1');
     modeEl.innerHTML = '';
-    // 分组显示：地区 / 订阅 / 特殊（Auto、DIRECT），按钮全部展开
     const buckets = [
-      { label: '地区', key: g => !g.startsWith('sub-') && !MODE_LABEL[g],
-        name: g => g },
-      { label: '订阅', key: g => g.startsWith('sub-'),
-        name: g => g.replace(/^sub-/, '') },
-      { label: '其他', key: g => !!MODE_LABEL[g],
-        name: g => MODE_LABEL[g] }
+      { label: '地区', key: g => !g.startsWith('sub-') && !MODE_LABEL[g], name: g => g },
+      { label: '订阅', key: g => g.startsWith('sub-'), name: g => g.replace(/^sub-/, '') },
+      { label: '其他', key: g => !!MODE_LABEL[g], name: g => MODE_LABEL[g] }
     ];
     for (const bk of buckets) {
       const list = j.groups.filter(bk.key);
@@ -273,7 +339,6 @@ async function loadProxy() {
       + ' ｜ mihomo 进程 ' + (j.running ? '<b>运行中</b>' : '<span style="color:#999">未运行</span>');
     $('proxy-toggle').textContent = j.enabled ? '停用代理' : '开启代理';
     $('proxy-toggle').className = j.enabled ? 'danger' : '';
-    // 关掉时代理相关操作不可用
     const dis = !j.enabled;
     $('modes').style.opacity = dis ? 0.4 : 1;
     $('modes').style.pointerEvents = dis ? 'none' : 'auto';
@@ -298,54 +363,35 @@ $('proxy-toggle').onclick = async () => {
   setTimeout(() => { loadProxy(); loadModes(); loadAdblock(); loadStatus(); loadRules(); }, 2500);
 };
 
-let adbTimer = null;
-async function loadAdblock() {
+// ---- 全局模式 ----
+async function loadGlobalMode() {
   try {
-    const j = await api('?adblock=1');
-    const st = $('adb-status');
-    st.innerHTML = (j.enabled ? '状态：<b>已启用</b>' : '状态：<b style="color:#d9534f">已停用</b>')
-      + ' ｜ 规则 <b>' + Number(j.count).toLocaleString() + '</b> 条'
-      + ' ｜ 文件更新于 ' + j.updated
-      + (j.cron ? ' ｜ 自动更新 <code>' + j.cron.trim() + '</code>' : '');
-    $('adb-toggle').textContent = j.enabled ? '关闭广告拦截' : '开启广告拦截';
-    $('adb-toggle').className = 'ghost' + (j.enabled ? ' warn' : '');
-
-    let last = '';
-    if (j.last_time && j.last_time !== '-') {
-      const map = {ok:'成功', skip:'内容无变化', fail:'失败'};
-      last = '最近一次运行：' + j.last_time + ' · ' + (map[j.last_status] || j.last_status)
-             + (j.last_msg ? '（' + j.last_msg + '）' : '')
-             + (j.last_source ? ' ｜ 来源 ' + j.last_source.replace(/^https:\/\//, '').split('/')[0] : '');
-    }
-    if (j.running) {
-      last = '⏳ 正在更新规则，请稍候…';
-      $('adb-update').disabled = true;
-      if (!adbTimer) adbTimer = setInterval(loadAdblock, 4000);
-    } else {
-      $('adb-update').disabled = false;
-      if (adbTimer) { clearInterval(adbTimer); adbTimer = null; }
-    }
-    $('adb-last').textContent = last;
-    $('adb-toggle').disabled = false;
-  } catch (e) {
-    $('adb-status').textContent = '读取失败：' + e;
+    const j = await api('?mode=1');
+    // mode=1 返回的是 Proxy 组当前出口，不是全局 mode；全局 mode 从 config.yaml 读
+    const raw = await fetch('/cgi-bin/mihomo-sub?info=1').then(r => r.json()).catch(() => ({}));
+    // 直接读 config.yaml 的 mode 行（通过 status 端点不够，用 info 端点 + 额外请求）
+  } catch (e) {}
+}
+// 全局 mode 从 config.yaml 读
+async function getCurrentGlobalMode() {
+  // mihomo API 没有直接返回全局 mode 的端点，从 config.yaml 读
+  const r = await fetch('/cgi-bin/mihomo-sub?tuninfo=1').then(r => r.json()).catch(() => ({}));
+  return r._globalMode || 'rule';
+}
+async function setGlobalMode(m) {
+  const j = await api(null, 'action=global_mode&v=' + m);
+  $('mode-msg').textContent = j.msg;
+  $('mode-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) {
+    ['mode-rule','mode-global','mode-direct'].forEach(id => $(id).className = 'mini ghost');
+    $( 'mode-' + m).className = 'mini on';
   }
 }
+$('mode-rule').onclick = () => setGlobalMode('rule');
+$('mode-global').onclick = () => setGlobalMode('global');
+$('mode-direct').onclick = () => setGlobalMode('direct');
 
-$('adb-toggle').onclick = async () => {
-  const j = await api(null, 'action=adblock_toggle');
-  setMsg(j.msg, j.ok);
-  if (j.ok) setTimeout(loadAdblock, 6500);
-};
-
-$('adb-update').onclick = async () => {
-  const j = await api(null, 'action=adblock_update');
-  $('adb-msg').textContent = j.msg;
-  $('adb-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
-  if (j.ok) { $('adb-update').disabled = true; loadAdblock(); }
-};
-
-// ---- 运行状态（P0）----
+// ---- 运行状态 ----
 function fmtUptime(s) {
   if (!s || s < 60) return (s || 0) + ' 秒';
   const m = Math.floor(s/60), h = Math.floor(m/60), d = Math.floor(h/24);
@@ -364,6 +410,13 @@ async function loadStatus() {
   } catch (e) {
     $('st-status').innerHTML = '<b class="err">mihomo 未运行或读取失败</b>';
   }
+  // TUN/GeoIP 信息
+  try {
+    const t = await api('?tuninfo=1');
+    $('tun-info').innerHTML = 'TUN 国内旁路 <b>' + t.excludeCount + '</b> 条 ｜ '
+      + 'GeoIP <b>' + (t.geoipSizeKB >= 1024 ? (t.geoipSizeKB/1024).toFixed(1)+' MB' : t.geoipSizeKB+' KB') + '</b>'
+      + (t.geoipUpdated !== '-' ? '（更新于 ' + t.geoipUpdated + '）' : '');
+  } catch (e) {}
 }
 $('exitip-btn').onclick = async () => {
   const el = $('exitip-msg');
@@ -383,7 +436,7 @@ $('exitip-btn').onclick = async () => {
   } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
 };
 
-// ---- 规则命中统计（P0）----
+// ---- 规则命中统计 ----
 async function loadRules() {
   try {
     const j = await api('?rules=1');
@@ -401,7 +454,96 @@ async function loadRules() {
   } catch (e) { $('rules-box').innerHTML = '<div class="empty">读取失败：' + e + '</div>'; }
 }
 
+// ---- 连接管理 ----
+async function loadConnections() {
+  try {
+    const j = await api('?connections=1');
+    const box = $('conn-list');
+    $('conn-status').innerHTML = '活跃连接 <b>' + j.total + '</b> ｜ '
+      + '累计下载 <b>' + fmtBytes(j.downloadTotal) + '</b> ｜ 上传 <b>' + fmtBytes(j.uploadTotal) + '</b>';
+    if (!j.connections.length) { box.innerHTML = '<div class="empty">暂无活跃连接</div>'; return; }
+    let h = '<table><tr><th>域名</th><th>来源</th><th>出口</th><th>命中规则</th><th></th></tr>';
+    for (const c of j.connections) {
+      const dom = c.domain || '(未知)';
+      const rule = c.rule ? (c.rulePayload ? c.rule + ':' + c.rulePayload : c.rule) : '-';
+      const proxy = c.proxy || '-';
+      const proxyBadge = proxy === 'DIRECT' ? ' class="badge ok2"' : (proxy === 'REJECT' ? ' class="badge rej"' : '');
+      h += '<tr><td>' + dom + '</td><td style="font-size:12px;color:#999">' + c.sourceIP + '</td>'
+        + '<td><span' + proxyBadge + '>' + proxy + '</span></td>'
+        + '<td style="font-size:12px;color:#999">' + rule + '</td>'
+        + '<td><button class="mini danger" onclick="closeConn(\'' + c.id + '\')">关闭</button></td></tr>';
+    }
+    box.innerHTML = h + '</table>';
+  } catch (e) {
+    $('conn-status').innerHTML = '读取失败：' + e;
+    $('conn-list').innerHTML = '';
+  }
+}
+function fmtBytes(b) {
+  if (!b) return '0 B';
+  if (b >= 1073741824) return (b/1073741824).toFixed(1) + ' GB';
+  if (b >= 1048576) return (b/1048576).toFixed(1) + ' MB';
+  if (b >= 1024) return (b/1024).toFixed(1) + ' KB';
+  return b + ' B';
+}
+window.closeConn = async function(id) {
+  try {
+    await api(null, 'action=close_conn&name=' + encodeURIComponent(id));
+  } catch (e) {}
+  loadConnections();
+};
+$('conn-refresh').onclick = loadConnections;
+$('conn-close-all').onclick = async () => {
+  if (!confirm('关闭全部活跃连接？')) return;
+  const j = await api('?connections=1');
+  for (const c of j.connections) {
+    await api(null, 'action=close_conn&name=' + encodeURIComponent(c.id)).catch(() => {});
+  }
+  loadConnections();
+};
+
+// ---- 分流验证 ----
+$('verify-btn').onclick = async () => {
+  const domain = $('verify-domain').value.trim();
+  if (!domain) { $('verify-msg').textContent = '请输入域名'; return; }
+  const el = $('verify-msg');
+  el.textContent = '验证中…'; el.className = 'msg';
+  try {
+    const j = await api('?verify=' + encodeURIComponent(domain));
+    const fmt = (code, ms) => {
+      if (code === '000') return '<span class="err">不可达</span>';
+      const msStr = parseFloat(ms) > 0 ? '（' + (parseFloat(ms)*1000).toFixed(0) + 'ms）' : '';
+      return '<b>' + code + '</b>' + msStr;
+    };
+    el.innerHTML = '代理：<b>' + fmt(j.proxy, j.proxy_ms) + '</b> ｜ 直连：<b>' + fmt(j.direct, j.direct_ms) + '</b>';
+    el.className = 'msg ' + ((j.proxy !== '000' || j.direct !== '000') ? 'ok' : 'err');
+  } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
+};
+
+// ---- 日志 ----
+$('log-refresh').onclick = async () => {
+  const box = $('log-box');
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const j = await api('?logs=1');
+    if (!j.length) { box.innerHTML = '<div class="empty">暂无日志</div>'; return; }
+    box.innerHTML = j.map(l => {
+      const cls = l.msg.includes('error') || l.msg.includes('failed') ? 'err'
+        : l.msg.includes('warning') ? 'warn' : '';
+      return '<div class="' + cls + '"><b>' + l.time + '</b> ' + l.msg + '</div>';
+    }).join('');
+  } catch (e) { box.innerHTML = '<div class="empty">读取失败：' + e + '</div>'; }
+};
+
 // ---- 订阅列表 ----
+let subNodeStats = {};
+async function loadNodeStats() {
+  try {
+    const j = await api('?nodestats=1');
+    subNodeStats = {};
+    for (const s of j) subNodeStats[s.name] = s.total;
+  } catch (e) {}
+}
 async function loadList() {
   try {
     const items = await api();
@@ -420,13 +562,13 @@ async function loadList() {
       const ur = document.createElement('div'); ur.className = 'url'; ur.textContent = it.url;
       meta.append(nm, ur);
 
-      // 订阅详情：最后更新 / 下次更新 / 剩余流量 / 到期
       const det = document.createElement('div'); det.className = 'det';
       const parts = [];
       if (it.updated) parts.push('更新 ' + it.updated);
       if (it.next) parts.push('下次 ' + it.next);
       if (it.remain) parts.push('剩余 <b>' + it.remain + '</b>');
       if (it.expire) parts.push('到期 ' + it.expire);
+      if (subNodeStats[it.name] !== undefined) parts.push('节点 <b>' + subNodeStats[it.name] + '</b>');
       if (parts.length) { det.innerHTML = parts.join(' ｜ '); meta.append(det); }
 
       const acts = document.createElement('div'); acts.className = 'acts';
@@ -446,7 +588,6 @@ async function loadList() {
       d.className = 'mini danger'; d.textContent = '删除';
       d.onclick = () => remove(it.name);
       acts.append(u, e, t, d);
-
       row.append(meta, acts);
       listEl.appendChild(row);
     }
@@ -460,7 +601,6 @@ async function toggle(name) {
   setMsg(j.msg, j.ok);
   if (j.ok) setTimeout(() => { loadList(); loadModes(); }, 6500);
 }
-
 async function editSub(it) {
   const url = prompt('新的订阅链接（' + it.name + '）：', it.url);
   if (url === null) return;
@@ -469,13 +609,11 @@ async function editSub(it) {
   setMsg(j.msg, j.ok);
   if (j.ok) setTimeout(() => { loadList(); loadModes(); }, 6500);
 }
-
 async function updateSub(name) {
   const j = await api(null, 'action=sub_update&name=' + encodeURIComponent(name));
   setMsg(j.msg, j.ok);
   if (j.ok) setTimeout(() => { loadList(); loadModes(); }, 8000);
 }
-
 async function remove(name) {
   if (!confirm('删除订阅「' + name + '」？')) return;
   const j = await api(null, 'action=del&name=' + encodeURIComponent(name));
@@ -501,7 +639,7 @@ $('setsec').onclick = async () => {
 
 $('sec-copy').onclick = async () => {
   try { await navigator.clipboard.writeText($('sec').value); $('sec-copy').textContent = '已复制'; }
-  catch (e) { $('sec').textContent = ''; $('sec').value = $('sec').value; $('sec').select(); document.execCommand('select'); }
+  catch (e) { $('sec').value = $('sec').value; $('sec').select(); document.execCommand('select'); }
   setTimeout(() => { $('sec-copy').textContent = '复制'; }, 1500);
 };
 
@@ -511,7 +649,6 @@ async function loadInfo() {
     const j = await api('?info=1');
     $('be').value = j.backend || '';
     $('sec').value = j.secret || '';
-    // 点链接自动把后端地址+密钥写进面板的 localStorage，免手填
     const link = $('panel-link');
     if (link && j.backend) {
       link.href = j.backend + '/ui/connect.html?url=' + encodeURIComponent(j.backend)
@@ -521,7 +658,6 @@ async function loadInfo() {
     updateCount(j.count);
   } catch (e) {}
 }
-
 function updateCount(n) {
   const el = $('count');
   if (!el) return;
@@ -531,7 +667,7 @@ function updateCount(n) {
   $('add').disabled = used >= MAXSUB;
 }
 
-// ---- 备份（P1）----
+// ---- 备份 ----
 async function loadBackups() {
   try {
     const j = await api('?backup_list=1');
@@ -555,7 +691,7 @@ $('backup-now').onclick = async () => {
   setTimeout(loadBackups, 4000);
 };
 
-// ---- 测试端点（P1）----
+// ---- 测试端点 ----
 async function loadTestUrls() {
   try {
     const j = await api('?testurl=1');
@@ -571,6 +707,35 @@ $('test-url-save').onclick = async () => {
   $('test-url-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
 };
 
+// ---- 地区管理 ----
+async function loadRegions() {
+  try {
+    const j = await api('?regions=1');
+    const el = $('region-list');
+    if (!j.length) { el.innerHTML = '<div class="empty">还没有地区分组</div>'; return; }
+    let h = '<table><tr><th>地区</th><th>正则</th><th></th></tr>';
+    for (const r of j) {
+      h += '<tr><td>' + r.name + '</td><td style="font-size:12px;color:#999">' + r.regex + '</td>'
+        + '<td><button class="mini danger" onclick="delRegion(\'' + r.name + '\')">删除</button></td></tr>';
+    }
+    el.innerHTML = h + '</table>';
+  } catch (e) { $('region-list').innerHTML = '<div class="empty">读取失败</div>'; }
+}
+window.delRegion = async function(name) {
+  if (!confirm('删除地区「' + name + '」？')) return;
+  const j = await api(null, 'action=region_del&name=' + encodeURIComponent(name));
+  $('region-msg').textContent = j.msg;
+  $('region-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) { loadRegions(); $('region-msg').textContent += '（需重新生成配置生效）'; }
+};
+$('region-add').onclick = async () => {
+  const name = $('region-name').value.trim(), regex = $('region-regex').value.trim();
+  if (!name || !regex) { $('region-msg').textContent = '地区名和正则都要填'; return; }
+  const j = await api(null, 'action=region_add&name=' + encodeURIComponent(name) + '&url=' + encodeURIComponent(regex));
+  $('region-msg').textContent = j.msg;
+  $('region-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) { $('region-name').value = ''; $('region-regex').value = ''; loadRegions(); }
+};
 
 // ---- 节点延迟 / 下载测速 ----
 function msClass(ms) {
@@ -579,7 +744,7 @@ function msClass(ms) {
   if (ms < 450) return '';
   return 'err';
 }
-let lastDelay = null;   // {delays, subs}，配合过滤框重渲染
+let lastDelay = null;
 function renderDelay() {
   const box = $('nodes');
   const q = ($('delay-filter').value || '').trim().toLowerCase();
@@ -592,6 +757,9 @@ function renderDelay() {
     const row = document.createElement('div'); row.className = 'row'; row.style.padding = '6px 0';
     const meta = document.createElement('div'); meta.className = 'meta';
     const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = name;
+    nm.style.cursor = 'pointer';
+    nm.title = '点击展开节点详情';
+    nm.onclick = () => toggleNodeDetail(name, nm);
     const sub = (lastDelay.subs || {})[name];
     if (sub) {
       const sb = document.createElement('span');
@@ -614,10 +782,41 @@ function renderDelay() {
     acts.append(p, b);
     row.append(meta, acts);
     box.append(row);
+    // 详情容器（默认隐藏）
+    const detail = document.createElement('div');
+    detail.className = 'detail-row';
+    detail.id = 'detail-' + CSS.escape(name);
+    detail.style.display = 'none';
+    box.append(detail);
   }
   if (!entries.length) box.innerHTML = '<div class="empty">没有匹配的节点</div>';
 }
 $('delay-filter').oninput = renderDelay;
+
+// 节点详情展开/收起
+async function toggleNodeDetail(name, el) {
+  const detail = document.getElementById('detail-' + CSS.escape(name));
+  if (!detail) return;
+  if (detail.style.display !== 'none') {
+    detail.style.display = 'none';
+    return;
+  }
+  detail.innerHTML = '<span style="color:#999">加载中…</span>';
+  detail.style.display = 'block';
+  try {
+    const j = await api('?nodetail=' + encodeURIComponent(name));
+    if (!j.type) { detail.innerHTML = '<span class="err">无详情</span>'; return; }
+    const parts = [];
+    parts.push('<span>类型 <b>' + j.type + '</b></span>');
+    if (j.server) parts.push('<span>服务器 <b>' + j.server + '</b></span>');
+    if (j.port) parts.push('<span>端口 <b>' + j.port + '</b></span>');
+    if (j.network) parts.push('<span>传输 <b>' + j.network + '</b></span>');
+    if (j.encrypted) parts.push('<span>加密 <b>' + j.encrypted + '</b></span>');
+    parts.push('<span>UDP <b>' + (j.udp ? '✓' : '✗') + '</b></span>');
+    if (j.tls) parts.push('<span>TLS <b>✓</b></span>');
+    detail.innerHTML = parts.join('');
+  } catch (e) { detail.innerHTML = '<span class="err">加载失败</span>'; }
+}
 
 async function testDelay() {
   const box = $('nodes');
@@ -631,7 +830,6 @@ async function testDelay() {
     box.innerHTML = '<div class="empty">失败：' + e + '</div>';
   }
 }
-// 钉死节点（P0）：设为全局出口，store-selected 记住，重启后保留
 async function pinNode(name) {
   const j = await api(null, 'action=mode&v=' + encodeURIComponent(name));
   setMsg((j.ok ? '✓ 已钉死出口：' : '✗ ') + (j.msg || name), j.ok);
@@ -660,7 +858,6 @@ async function testSpeed(name, btn) {
 }
 $('delay-all').onclick = testDelay;
 
-// 测速节点（定位故障）：不切换出口，测当前出口经代理吞吐 + 各机场组延迟
 async function spdFault() {
   const el = $('spd-fault-msg');
   el.innerHTML = '⏳ 测速中（不切换出口，约 20~30 秒）…';
@@ -678,7 +875,6 @@ async function spdFault() {
   } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
 }
 $('spd-fault').onclick = spdFault;
-// 测节点速度：互斥——跑测时禁用另两个按钮（测节点速度会切出口，必须独占），跑完恢复
 $('speed-cur').onclick = () => {
   const ids = ['spd-fault', 'speed-cur', 'delay-all'];
   ids.forEach(id => { const b = $(id); if (b) b.disabled = true; });
@@ -688,7 +884,54 @@ $('speed-cur').onclick = () => {
   });
 };
 
-loadInfo(); loadList(); loadModes(); loadAdblock(); loadProxy(); loadStatus(); loadRules(); loadBackups(); loadTestUrls();
+// ---- 广告拦截 ----
+let adbTimer = null;
+async function loadAdblock() {
+  try {
+    const j = await api('?adblock=1');
+    const st = $('adb-status');
+    st.innerHTML = (j.enabled ? '状态：<b>已启用</b>' : '状态：<b style="color:#d9534f">已停用</b>')
+      + ' ｜ 规则 <b>' + Number(j.count).toLocaleString() + '</b> 条'
+      + ' ｜ 文件更新于 ' + j.updated
+      + (j.cron ? ' ｜ 自动更新 <code>' + j.cron.trim() + '</code>' : '');
+    $('adb-toggle').textContent = j.enabled ? '关闭广告拦截' : '开启广告拦截';
+    $('adb-toggle').className = 'ghost' + (j.enabled ? ' warn' : '');
+    let last = '';
+    if (j.last_time && j.last_time !== '-') {
+      const map = {ok:'成功', skip:'内容无变化', fail:'失败'};
+      last = '最近一次运行：' + j.last_time + ' · ' + (map[j.last_status] || j.last_status)
+             + (j.last_msg ? '（' + j.last_msg + '）' : '')
+             + (j.last_source ? ' ｜ 来源 ' + j.last_source.replace(/^https:\/\//, '').split('/')[0] : '');
+    }
+    if (j.running) {
+      last = '⏳ 正在更新规则，请稍候…';
+      $('adb-update').disabled = true;
+      if (!adbTimer) adbTimer = setInterval(loadAdblock, 4000);
+    } else {
+      $('adb-update').disabled = false;
+      if (adbTimer) { clearInterval(adbTimer); adbTimer = null; }
+    }
+    $('adb-last').textContent = last;
+    $('adb-toggle').disabled = false;
+  } catch (e) {
+    $('adb-status').textContent = '读取失败：' + e;
+  }
+}
+$('adb-toggle').onclick = async () => {
+  const j = await api(null, 'action=adblock_toggle');
+  setMsg(j.msg, j.ok);
+  if (j.ok) setTimeout(loadAdblock, 6500);
+};
+$('adb-update').onclick = async () => {
+  const j = await api(null, 'action=adblock_update');
+  $('adb-msg').textContent = j.msg;
+  $('adb-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) { $('adb-update').disabled = true; loadAdblock(); }
+};
+
+// ---- 初始化 ----
+loadInfo(); loadList(); loadModes(); loadAdblock(); loadProxy(); loadStatus(); loadRules();
+loadBackups(); loadTestUrls(); loadNodeStats(); loadRegions(); loadConnections();
 setInterval(() => { loadStatus(); loadRules(); }, 60000);
 </script>
 </body>
