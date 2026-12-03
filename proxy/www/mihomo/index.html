@@ -166,6 +166,7 @@
 
 <div class="card">
   <h2>规则命中统计</h2>
+  <div style="margin-bottom:8px"><button class="mini ghost" id="rules-refresh">刷新</button></div>
   <div id="rules-box"><div class="empty">读取中…</div></div>
   <div class="hint">命中 = 该规则实际拦下/处理的连接数；adblock 的命中就是被拦截的广告请求。每 60 秒自动刷新。</div>
 </div>
@@ -437,6 +438,7 @@ $('exitip-btn').onclick = async () => {
 };
 
 // ---- 规则命中统计 ----
+$('rules-refresh').onclick = loadRules;
 async function loadRules() {
   try {
     const j = await api('?rules=1');
