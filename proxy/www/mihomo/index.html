@@ -40,7 +40,7 @@
   .row .url { font-size: 12px; color: #888; word-break: break-all; }
   .row .det { font-size: 12px; color: #666; margin-top: 3px; }
   .row .det b { color: #2e9d4f; }
-  .acts { display: flex; gap: 6px; flex-shrink: 0; }
+  .acts { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
   .empty { color: #999; font-size: 14px; padding: 8px 0; }
   .hint { font-size: 12px; color: #999; margin-top: 6px; }
   #msg, .msg { margin-top: 10px; font-size: 14px; }
@@ -48,7 +48,14 @@
   .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px;
            background: #eef3ff; color: #2b6cff; margin-left: 6px; vertical-align: 1px; }
   .badge.off { background: #eee; color: #999; }
+  .badge.rej { background: #fdeaea; color: #d9534f; }
+  .row.hl { background: #fff7e6; }
   .links a { color: #2b6cff; text-decoration: none; font-size: 14px; margin-right: 16px; }
+  .kv { font-size: 13px; }
+  .kv b { color: #222; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; }
+  th { color: #888; font-weight: 600; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -63,8 +70,22 @@
   </div>
   <div class="hint" style="margin-top:8px">
     关闭后：停止 mihomo，并把 DNS 切回运营商（全屋走直连、广告拦截也同时失效）；再打开会自动恢复。
+    卧室路由器已卸载代理，本机开关互不干扰、无互斥拦截。
   </div>
   <div id="proxy-msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>运行状态</h2>
+  <div id="st-status" class="hint">读取中…</div>
+  <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap">
+    <button class="ghost" id="exitip-btn">查看出口 IP / 属地</button>
+  </div>
+  <div id="exitip-msg" class="msg"></div>
+  <div class="hint" style="margin-top:8px">
+    内存 = mihomo 进程占用（设备 256MB，曾因堆峰值被 OOM 杀过）；运行时长自上次启动起算；
+    DNS 链路验证 dnsmasq 上游是否指对。出口 IP：直连=走 WAN 的真实 IP，代理=当前出口节点位置。
+  </div>
 </div>
 
 <div class="card">
@@ -89,7 +110,7 @@
   <div class="hint" style="margin-top:8px">
     <b>诊断出口</b>：不切出口，测当前出口吞吐 + 各机场挂没挂（并行，~3s）——定位是节点慢还是机场挂。<br>
     <b>测节点速度</b>：临时切到指定节点测下载（默认当前出口），测完自动恢复；横向对比节点吞吐。<br>
-    <b>测全部延迟</b>：各节点延迟（ms），挂=超时。下载为路由器侧经 7890，受节点和 CPU 限制。
+    <b>测全部延迟</b>：各节点延迟（ms），挂=超时。结果支持过滤；每行「钉死」= 设为出口并记住（重启后保留）。
     <details style="margin-top:6px"><summary style="cursor:pointer;color:#3b82f6">诊断流程（点开）</summary>
     <div style="margin-top:4px;line-height:1.6">
       ① <b>诊断出口</b>：吞吐高→当前节点没问题，查别处；吞吐低+机场全挂→等恢复/换机场；吞吐低+有可用机场→切到可用机场→②<br>
@@ -97,8 +118,16 @@
       ③ <b>测全部延迟</b>（辅助）：看哪些挂❌/哪些活✅，配合②先排除挂的，再对活的测吞吐
     </div></details>
   </div>
+  <div class="hint" style="margin-top:8px">
+    <b>测试端点</b>（机场抽风时测试目标本身不通，可换端点）：
+    <input id="test-delay-url" style="margin-top:6px" placeholder="延迟测试 URL">
+    <input id="test-speed-url" placeholder="下载测速 URL（不要带 ?）">
+    <button class="mini ghost" id="test-url-save" style="margin-top:6px">保存测试端点</button>
+    <span class="hint" id="test-url-msg"></span>
+  </div>
   <div id="spd-fault-msg" class="msg" style="margin-top:8px"></div>
   <div id="speed-msg" class="msg" style="margin-top:8px"></div>
+  <input id="delay-filter" placeholder="过滤节点…" style="margin-top:10px" autocomplete="off">
   <div id="nodes" style="margin-top:10px; max-height:340px; overflow:auto"></div>
 </div>
 
@@ -111,6 +140,12 @@
   </div>
   <div class="hint" id="adb-last" style="margin-top:8px"></div>
   <div id="adb-msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>规则命中统计</h2>
+  <div id="rules-box"><div class="empty">读取中…</div></div>
+  <div class="hint">命中 = 该规则实际拦下/处理的连接数；adblock 的命中就是被拦截的广告请求。每 60 秒自动刷新。</div>
 </div>
 
 <div class="card">
@@ -131,12 +166,25 @@
 </div>
 
 <div class="card">
+  <h2>备份</h2>
+  <div style="display:flex; gap:8px; flex-wrap:wrap">
+    <button class="ghost" id="backup-now">立即备份</button>
+  </div>
+  <div id="backup-list" style="margin-top:10px"></div>
+  <div id="backup-msg" class="msg"></div>
+  <div class="hint">备份配置/订阅/密钥/规则（约 0.9MB），保留最近 5 份；内容一致自动跳过。</div>
+</div>
+
+<div class="card">
   <h2>面板连接信息</h2>
   <div class="hint" style="margin-bottom:8px">首次打开面板时填这两项，浏览器会记住；secret 存在路由器上，清浏览器不影响。</div>
   <label>后端地址</label>
   <input id="be" readonly>
   <label>密钥（secret）</label>
-  <input id="sec" readonly>
+  <div style="display:flex; gap:8px">
+    <input id="sec" readonly style="flex:1">
+    <button class="mini ghost" id="sec-copy">复制</button>
+  </div>
   <div style="margin-top:12px">
     <a id="panel-link" href="http://192.168.10.1:9090/ui/" target="_blank" style="color:#2b6cff;text-decoration:none;font-size:14px">打开面板（自动登录，切节点/看延迟） →</a>
   </div>
@@ -214,7 +262,7 @@ async function loadModes() {
 async function switchMode(g) {
   const j = await api(null, 'action=mode&v=' + encodeURIComponent(g));
   setMsg(j.msg, j.ok);
-  if (j.ok) loadModes();
+  if (j.ok) { loadModes(); loadRules(); }
 }
 
 let proxyOn = true;
@@ -248,7 +296,7 @@ $('proxy-toggle').onclick = async () => {
   const j = await api(null, 'action=proxy_set&v=' + target);
   el.textContent = j.msg; el.className = 'msg ' + (j.ok ? 'ok' : 'err');
   $('proxy-toggle').disabled = false;
-  setTimeout(() => { loadProxy(); loadModes(); loadAdblock(); }, 2500);
+  setTimeout(() => { loadProxy(); loadModes(); loadAdblock(); loadStatus(); loadRules(); }, 2500);
 };
 
 let adbTimer = null;
@@ -267,8 +315,8 @@ async function loadAdblock() {
     if (j.last_time && j.last_time !== '-') {
       const map = {ok:'成功', skip:'内容无变化', fail:'失败'};
       last = '最近一次运行：' + j.last_time + ' · ' + (map[j.last_status] || j.last_status)
-           + (j.last_msg ? '（' + j.last_msg + '）' : '')
-           + (j.last_source ? ' ｜ 来源 ' + j.last_source.replace(/^https:\/\//, '').split('/')[0] : '');
+             + (j.last_msg ? '（' + j.last_msg + '）' : '')
+             + (j.last_source ? ' ｜ 来源 ' + j.last_source.replace(/^https:\/\//, '').split('/')[0] : '');
     }
     if (j.running) {
       last = '⏳ 正在更新规则，请稍候…';
@@ -298,6 +346,63 @@ $('adb-update').onclick = async () => {
   if (j.ok) { $('adb-update').disabled = true; loadAdblock(); }
 };
 
+// ---- 运行状态（P0）----
+function fmtUptime(s) {
+  if (!s || s < 60) return (s || 0) + ' 秒';
+  const m = Math.floor(s/60), h = Math.floor(m/60), d = Math.floor(h/24);
+  if (d > 0) return d + ' 天 ' + (h%24) + ' 小时';
+  if (h > 0) return h + ' 小时 ' + (m%60) + ' 分';
+  return m + ' 分 ' + (s%60) + ' 秒';
+}
+async function loadStatus() {
+  try {
+    const j = await api('?status=1');
+    $('st-status').innerHTML =
+      '内核 <b>' + j.version + '</b> ｜ 内存 <b>' + j.memMB + ' / ' + j.memTotalMB + ' MB</b>'
+      + ' ｜ 运行 <b>' + fmtUptime(j.uptime || 0) + '</b>'
+      + ' ｜ DNS ' + (j.dnsOK ? '<b class="ok">链路正常</b>' : '<b class="err">异常</b>')
+      + (j.dnsUpstream ? '（上游 ' + j.dnsUpstream + '）' : '（上游：运营商）');
+  } catch (e) {
+    $('st-status').innerHTML = '<b class="err">mihomo 未运行或读取失败</b>';
+  }
+}
+$('exitip-btn').onclick = async () => {
+  const el = $('exitip-msg');
+  el.textContent = '正在查询…'; el.className = 'msg';
+  try {
+    const j = await api('?exitip=1');
+    const fmt2 = s => {
+      if (!s || s === '-') return '-';
+      const i = s.indexOf('|');
+      return i < 0 ? s : s.slice(0, i) + '（' + s.slice(i+1) + '）';
+    };
+    const direct = j.direct === '-' ? '<span class="hint">代理开启中（TUN 捕获本机流量，直连不适用）</span>'
+      : '<b>' + fmt2(j.direct) + '</b>';
+    const proxy = j.proxy === '-' ? '<span class="err">代理未开启</span>' : '<b>' + fmt2(j.proxy) + '</b>';
+    el.innerHTML = '直连出口：' + direct + ' ｜ 代理出口：' + proxy;
+    el.className = 'msg ok';
+  } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
+};
+
+// ---- 规则命中统计（P0）----
+async function loadRules() {
+  try {
+    const j = await api('?rules=1');
+    const box = $('rules-box');
+    if (!j || !j.length) { box.innerHTML = '<div class="empty">读取失败（mihomo 未运行？）</div>'; return; }
+    let h = '<table><tr><th>规则</th><th>动作</th><th>命中</th><th>未命中</th></tr>';
+    for (const r of j) {
+      const hl = r.name === 'adblock' ? ' class="hl"' : '';
+      h += '<tr' + hl + '><td>' + r.name + '</td>'
+        + '<td><span class="badge' + (r.proxy === 'REJECT' ? ' rej' : '') + '">' + r.proxy + '</span></td>'
+        + '<td><b>' + Number(r.hits).toLocaleString() + '</b></td>'
+        + '<td>' + Number(r.misses).toLocaleString() + '</td></tr>';
+    }
+    box.innerHTML = h + '</table>';
+  } catch (e) { $('rules-box').innerHTML = '<div class="empty">读取失败：' + e + '</div>'; }
+}
+
+// ---- 订阅列表 ----
 async function loadList() {
   try {
     const items = await api();
@@ -331,6 +436,9 @@ async function loadList() {
       u.disabled = !it.enabled;
       u.title = it.enabled ? '强制拉取最新节点（约 10-30 秒）' : '已停用，无法更新';
       u.onclick = () => updateSub(it.name);
+      const e = document.createElement('button');
+      e.className = 'mini ghost'; e.textContent = '编辑';
+      e.onclick = () => editSub(it);
       const t = document.createElement('button');
       t.className = 'mini ' + (it.enabled ? 'warn' : 'ghost');
       t.textContent = it.enabled ? '停用' : '启用';
@@ -338,7 +446,7 @@ async function loadList() {
       const d = document.createElement('button');
       d.className = 'mini danger'; d.textContent = '删除';
       d.onclick = () => remove(it.name);
-      acts.append(u, t, d);
+      acts.append(u, e, t, d);
 
       row.append(meta, acts);
       listEl.appendChild(row);
@@ -350,6 +458,15 @@ async function loadList() {
 
 async function toggle(name) {
   const j = await api(null, 'action=toggle&name=' + encodeURIComponent(name));
+  setMsg(j.msg, j.ok);
+  if (j.ok) setTimeout(() => { loadList(); loadModes(); }, 6500);
+}
+
+async function editSub(it) {
+  const url = prompt('新的订阅链接（' + it.name + '）：', it.url);
+  if (url === null) return;
+  const j = await api(null, 'action=edit&name=' + encodeURIComponent(it.name)
+                       + '&url=' + encodeURIComponent(url.trim()));
   setMsg(j.msg, j.ok);
   if (j.ok) setTimeout(() => { loadList(); loadModes(); }, 6500);
 }
@@ -383,6 +500,12 @@ $('setsec').onclick = async () => {
   if (j.ok) { $('newsec').value = ''; setTimeout(loadInfo, 6500); }
 };
 
+$('sec-copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('sec').value); $('sec-copy').textContent = '已复制'; }
+  catch (e) { $('sec').textContent = ''; $('sec').value = $('sec').value; $('sec').select(); document.execCommand('select'); }
+  setTimeout(() => { $('sec-copy').textContent = '复制'; }, 1500);
+};
+
 let MAXSUB = 10;
 async function loadInfo() {
   try {
@@ -409,6 +532,46 @@ function updateCount(n) {
   $('add').disabled = used >= MAXSUB;
 }
 
+// ---- 备份（P1）----
+async function loadBackups() {
+  try {
+    const j = await api('?backup_list=1');
+    const el = $('backup-list');
+    if (!j.length) { el.innerHTML = '<div class="empty">还没有备份</div>'; return; }
+    let h = '<table><tr><th>备份文件</th><th>大小</th></tr>';
+    for (const b of j) {
+      h += '<tr><td>' + b.name + '</td><td>' + (b.sizeKB >= 1024
+        ? (b.sizeKB/1024).toFixed(1) + ' MB' : b.sizeKB + ' KB') + '</td></tr>';
+    }
+    el.innerHTML = h + '</table>';
+  } catch (e) { $('backup-list').innerHTML = '<div class="empty">读取失败</div>'; }
+}
+$('backup-now').onclick = async () => {
+  const el = $('backup-msg');
+  $('backup-now').disabled = true;
+  el.textContent = '正在备份…'; el.className = 'msg';
+  const j = await api(null, 'action=backup');
+  el.textContent = j.msg; el.className = 'msg ' + (j.ok ? 'ok' : 'err');
+  $('backup-now').disabled = false;
+  setTimeout(loadBackups, 4000);
+};
+
+// ---- 测试端点（P1）----
+async function loadTestUrls() {
+  try {
+    const j = await api('?testurl=1');
+    $('test-delay-url').value = j.delay || '';
+    $('test-speed-url').value = j.speed || '';
+  } catch (e) {}
+}
+$('test-url-save').onclick = async () => {
+  const d = $('test-delay-url').value.trim(), s = $('test-speed-url').value.trim();
+  if (!d || !s) { $('test-url-msg').textContent = '两个链接都要填'; return; }
+  const j = await api(null, 'action=testurl&url=' + encodeURIComponent(d) + '&v=' + encodeURIComponent(s));
+  $('test-url-msg').textContent = j.msg;
+  $('test-url-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
+};
+
 
 // ---- 节点延迟 / 下载测速 ----
 function msClass(ms) {
@@ -417,41 +580,63 @@ function msClass(ms) {
   if (ms < 450) return '';
   return 'err';
 }
+let lastDelay = null;   // {delays, subs}，配合过滤框重渲染
+function renderDelay() {
+  const box = $('nodes');
+  const q = ($('delay-filter').value || '').trim().toLowerCase();
+  if (!lastDelay) { box.innerHTML = '<div class="empty">先点「测全部节点延迟」</div>'; return; }
+  const entries = Object.entries(lastDelay.delays)
+    .filter(([n]) => !q || n.toLowerCase().includes(q))
+    .sort((a, b) => a[1] - b[1]);
+  box.innerHTML = '';
+  for (const [name, ms] of entries) {
+    const row = document.createElement('div'); row.className = 'row'; row.style.padding = '6px 0';
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = name;
+    const sub = (lastDelay.subs || {})[name];
+    if (sub) {
+      const sb = document.createElement('span');
+      sb.className = 'badge'; sb.textContent = sub.replace(/^sub-/, '');
+      nm.appendChild(sb);
+    }
+    const det = document.createElement('div'); det.className = 'det';
+    det.innerHTML = ms > 0
+      ? '<b class="' + msClass(ms) + '">' + ms + ' ms</b>'
+      : '<span class="err">超时</span>';
+    meta.append(nm, det);
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const p = document.createElement('button');
+    p.className = 'mini'; p.textContent = '钉死';
+    p.title = '设为全局出口并记住（重启后保留）';
+    p.onclick = () => pinNode(name);
+    const b = document.createElement('button');
+    b.className = 'mini ghost'; b.textContent = '测速';
+    b.onclick = () => testSpeed(name, b);
+    acts.append(p, b);
+    row.append(meta, acts);
+    box.append(row);
+  }
+  if (!entries.length) box.innerHTML = '<div class="empty">没有匹配的节点</div>';
+}
+$('delay-filter').oninput = renderDelay;
+
 async function testDelay() {
   const box = $('nodes');
   box.innerHTML = '<div class="empty">测试中，约 3–10 秒…</div>';
   try {
     const j = await api('?delay=1');
     if (!j.ok) { box.innerHTML = '<div class="empty">' + j.msg + '</div>'; return; }
-    const entries = Object.entries(j.delays).sort((a, b) => a[1] - b[1]);
-    box.innerHTML = '';
-    for (const [name, ms] of entries) {
-      const row = document.createElement('div'); row.className = 'row'; row.style.padding = '6px 0';
-      const meta = document.createElement('div'); meta.className = 'meta';
-      const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = name;
-      const sub = (j.subs || {})[name];
-      if (sub) {
-        const sb = document.createElement('span');
-        sb.className = 'badge'; sb.textContent = sub.replace(/^sub-/, '');
-        nm.appendChild(sb);
-      }
-      const det = document.createElement('div'); det.className = 'det';
-      det.innerHTML = ms > 0
-        ? '<b class="' + msClass(ms) + '">' + ms + ' ms</b>'
-        : '<span class="err">超时</span>';
-      meta.append(nm, det);
-      const acts = document.createElement('div'); acts.className = 'acts';
-      const b = document.createElement('button');
-      b.className = 'mini ghost'; b.textContent = '测速';
-      b.onclick = () => testSpeed(name, b);
-      acts.append(b);
-      row.append(meta, acts);
-      box.append(row);
-    }
-    if (!entries.length) box.innerHTML = '<div class="empty">没有节点（先添加订阅）</div>';
+    lastDelay = { delays: j.delays, subs: j.subs || {} };
+    renderDelay();
   } catch (e) {
     box.innerHTML = '<div class="empty">失败：' + e + '</div>';
   }
+}
+// 钉死节点（P0）：设为全局出口，store-selected 记住，重启后保留
+async function pinNode(name) {
+  const j = await api(null, 'action=mode&v=' + encodeURIComponent(name));
+  setMsg((j.ok ? '✓ 已钉死出口：' : '✗ ') + (j.msg || name), j.ok);
+  if (j.ok) { loadModes(); loadRules(); renderDelay(); }
 }
 async function testSpeed(name, btn) {
   const msg = $('speed-msg');
@@ -504,7 +689,8 @@ $('speed-cur').onclick = () => {
   });
 };
 
-loadInfo(); loadList(); loadModes(); loadAdblock(); loadProxy();
+loadInfo(); loadList(); loadModes(); loadAdblock(); loadProxy(); loadStatus(); loadRules(); loadBackups(); loadTestUrls();
+setInterval(() => { loadStatus(); loadRules(); }, 60000);
 </script>
 </body>
 </html>

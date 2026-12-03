@@ -6,14 +6,22 @@
 #   POST action=add&name=&url=
 #   POST action=del&name=
 #   POST action=toggle&name=                     启用/停用
+#   POST action=edit&name=&url=                  原地编辑订阅 URL
 #   POST action=mode&v=Auto|DIRECT|<组名>        切换全局出口
 #   POST action=secret&url=<新密钥>
+#   POST action=backup                            立即备份
+#   POST action=testurl&url=<延迟URL>&v=<测速URL> 自定义测试端点
+#   GET ?status=1     -> 运行状态 {version,memMB,memTotalMB,uptime,dnsUpstream,dnsOK}
+#   GET ?rules=1     -> 规则命中统计 [{name,proxy,hits,misses}]
+#   GET ?exitip=1    -> 出口验证 {direct,proxy}（ip|country）
+#   GET ?backup_list=1 -> 最近备份列表
 #   GET ?delay=1     -> 所有节点延迟 {node:ms}
 #   GET ?speed=1[&node=<节点>][&bytes=N] -> 下载测速
 SUBS=/etc/mihomo/subs.list
 GEN=/etc/mihomo/gen-config.sh
 API=http://127.0.0.1:9090
 MAX_SUBS=10
+TESTURL=/etc/mihomo/test.url
 
 [ -f "$SUBS" ] || : > "$SUBS"
 
@@ -24,6 +32,14 @@ sanitize()   { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-40; }
 json_escape(){ printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 secret()     { cat /etc/mihomo/.secret 2>/dev/null; }
 count_subs() { grep -c . "$SUBS" 2>/dev/null || echo 0; }
+
+# 测试端点配置：/etc/mihomo/test.url 两行（1=延迟测试 URL，2=下载测速 URL，不带查询串）
+read_test_urls() {
+	delay_url=$(sed -n '1p' "$TESTURL" 2>/dev/null)
+	speed_url=$(sed -n '2p' "$TESTURL" 2>/dev/null)
+	[ -n "$delay_url" ] || delay_url='http://www.gstatic.com/generate_204'
+	[ -n "$speed_url" ] || speed_url='https://speed.cloudflare.com/__down'
+}
 
 # 原子写入：先写临时文件，再改名；改前留一份 .bak
 write_subs() {
@@ -97,6 +113,18 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		awk -F'|' -v n="$NAME" -v v="$new" 'BEGIN{OFS="|"} $1==n{$3=v; print; next} NF==2{print $1,$2,1; next} {print}' "$SUBS" | write_subs || {
 			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
 		logger -t mihomo-ui "订阅$([ "$new" = "1" ] && echo 启用 || echo 停用): $NAME"
+		;;
+	edit)
+		NAME=$(sanitize "$NAME")
+		URL=$(urldecode "$URL")
+		grep -q "^$NAME|" "$SUBS" 2>/dev/null || { echo '{"ok":false,"msg":"订阅不存在"}'; exit 0; }
+		case "$URL" in
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"订阅链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		awk -F'|' -v n="$NAME" -v u="$URL" 'BEGIN{OFS="|"} $1==n{$2=u; print; next} NF==2{print $1,$2,1; next} {print}' "$SUBS" | write_subs || {
+			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		logger -t mihomo-ui "订阅链接已更新: $NAME"
 		;;
 	proxy_set)
 		case "$VAL" in
@@ -173,6 +201,34 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		fi
 		exit 0
 		;;
+	backup)
+		if ps w 2>/dev/null | grep -q "[m]ihomo-backup"; then
+			echo '{"ok":false,"msg":"已有备份任务在跑，请稍候"}'
+		else
+			nohup sh -c '/usr/sbin/mihomo-backup >>/tmp/mihomo-backup.log 2>&1' </dev/null >/dev/null 2>&1 &
+			logger -t mihomo-ui "手动触发备份"
+			echo '{"ok":true,"msg":"已开始备份（约几秒），完成后下方列表可见"}'
+		fi
+		exit 0
+		;;
+	testurl)
+		# 两行测试端点：URL=延迟测试 URL，VAL=下载测速 URL（base，不带查询串）
+		DURL=$(urldecode "$URL")
+		SURL=$(urldecode "$VAL")
+		case "$DURL" in
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"延迟测试链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		case "$SURL" in
+			*'?'*) echo '{"ok":false,"msg":"下载测速链接不要带查询串（?bytes 会自动追加）"}'; exit 0 ;;
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"下载测速链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		printf '%s\n%s\n' "$DURL" "$SURL" > "$TESTURL"
+		logger -t mihomo-ui "测试端点已更新"
+		echo '{"ok":true,"msg":"已保存（延迟/测速测试立即生效）"}'
+		exit 0
+		;;
 	secret)
 		SEC=$(urldecode "$URL")
 		case "$SEC" in
@@ -196,7 +252,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				;;
 			*)
 				detail=$(printf '%s' "$out" | tail -2 | tr '\n' ' ')
-				echo "{\"ok\":false,\"msg\":\"配置校验失败：$(json_escape "$detail")\"}"
+				echo "{\"ok\":false,\"msg\":\"配置校验失败：$(json_escape \"$detail\")\"}"
 				;;
 		esac
 	else
@@ -247,6 +303,79 @@ adblock=1)
 	printf '{"enabled":%s,"count":%s,"updated":"%s","running":%s,"cron":"%s","last_time":"%s","last_status":"%s","last_lines":%s,"last_source":"%s","last_msg":"%s"}\n' \
 		"$en" "$cnt" "$upd" "$running" "$(json_escape "$cron")" "$(json_escape "$lt")" "$(json_escape "$ls_")" "${ll:-0}" "$(json_escape "$lsrc")" "$(json_escape "$lm")"
 	exit 0 ;;
+status=1)
+	# 运行状态：内核版本 / 内存 / 运行时长 / DNS 链路
+	ver=$(curl -sS -m 5 -H "Authorization: Bearer $(secret)" "$API/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+	[ -z "$ver" ] && ver="-"
+	mem=0
+	# /memory 是流式输出（多行），取最后一行
+	memraw=$(curl -sS -m 5 -H "Authorization: Bearer $(secret)" "$API/memory" 2>/dev/null | sed -n 's/.*"inuse":\([0-9]*\).*/\1/p' | tail -1)
+	[ -n "$memraw" ] && mem=$((memraw / 1048576))
+	tot=$(grep -m1 '^MemTotal:' /proc/meminfo 2>/dev/null | awk '{printf "%d", $2/1024}')
+	up=0
+	pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
+	if [ -n "$pid" ] && [ -r "/proc/$pid/stat" ]; then
+		st=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)
+		boot=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
+		[ -n "$st" ] && [ -n "$boot" ] && up=$((boot - st / 100))
+		[ "$up" -lt 0 ] 2>/dev/null && up=0
+	fi
+	dnsup=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | head -1)
+	dnsok=0
+	if [ -f /etc/mihomo/disabled ]; then
+		[ -z "$dnsup" ] && dnsok=1        # 关闭态：上游应为运营商（无 server 项）
+	else
+		[ "$dnsup" = "127.0.0.1#1053" ] && dnsok=1
+	fi
+	printf '{"version":"%s","memMB":%s,"memTotalMB":%s,"uptime":%s,"dnsUpstream":"%s","dnsOK":%s}\n' \
+		"$(json_escape "$ver")" "$mem" "${tot:-0}" "$up" "$(json_escape "$dnsup")" "$dnsok"
+	exit 0 ;;
+rules=1)
+	# 规则命中统计（adblock 的命中 = 实际拦下的广告请求）
+	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/rules" 2>/dev/null)
+	case "$raw" in
+		\{*)
+			printf '%s\n' "$raw" | jq -c '[.rules[] | {name:(if .type=="RuleSet" then .payload elif .type=="Match" then "MATCH" elif .type=="GeoIP" then "GEOIP,"+.payload else .type+","+(.payload|tostring) end), proxy:.proxy, hits:(.extra.hitCount//0), misses:(.extra.missCount//0)}]' 2>/dev/null ;;
+		*) echo '[]' ;;
+	esac
+	exit 0 ;;
+exitip=1)
+	# 出口验证：直连（走 WAN）与代理（经 7890）各查一次 IP/属地
+	geo() { # $1=额外 curl 参数 -> "ip|country"
+		for u in https://api.ip.sb/geoip https://ipinfo.io/json; do
+			out=$(curl -sS -m 8 "$@" "$u" 2>/dev/null)
+			ip=$(printf '%s' "$out" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p')
+			[ -n "$ip" ] || continue
+			cc=$(printf '%s' "$out" | sed -n 's/.*"country":"\([^"]*\)".*/\1/p')
+			printf '%s|%s' "$ip" "${cc:--}"
+			return
+		done
+		printf '%s|%s' '-|-'
+	}
+	# TUN auto-route 会捕获路由器本机流量：代理开着时"直连"查询也走代理，
+	# 此时只查代理出口；代理关闭时才查真正的直连出口
+	if [ -f /etc/mihomo/disabled ]; then
+		d=$(geo); p="-"
+	else
+		d="-"; p=$(geo -x http://127.0.0.1:7890)
+	fi
+	printf '{"direct":"%s","proxy":"%s"}\n' "$(json_escape "$d")" "$(json_escape "$p")"
+	exit 0 ;;
+backup_list=1)
+	printf '['
+	first=1
+	for f in $(ls -1t /root/mihomo-backup-*.tgz 2>/dev/null | head -5); do
+		sz=$(du -k "$f" 2>/dev/null | awk '{print $1}')
+		[ "$first" -eq 0 ] && printf ','
+		first=0
+		printf '{"name":"%s","sizeKB":%s}' "$(basename "$f")" "${sz:-0}"
+	done
+	printf ']\n'
+	exit 0 ;;
+testurl=1)
+	read_test_urls
+	printf '{"delay":"%s","speed":"%s"}\n' "$(json_escape "$delay_url")" "$(json_escape "$speed_url")"
+	exit 0 ;;
 mode=1)
 	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/proxies/Proxy" 2>/dev/null)
 	now=$(printf '%s' "$raw" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')
@@ -260,8 +389,10 @@ mode=1)
 	printf '{"mode":"%s","groups":[%s]}\n' "$(json_escape "$now")" "$groups"
 	exit 0 ;;
 delay=1)
+	read_test_urls
+	du=$(printf '%s' "$delay_url" | sed 's/&/%26/g')
 	raw=$(curl -sS -m 25 -H "Authorization: Bearer $(secret)" \
-		"$API/group/Proxy/delay?url=http://www.gstatic.com/generate_204&timeout=3000" 2>/dev/null)
+		"$API/group/Proxy/delay?url=$du&timeout=3000" 2>/dev/null)
 	case "$raw" in
 		\{*)
 			# 节点 -> 订阅归属映射（从各 sub-xxx 组的 all 构建）
@@ -282,7 +413,8 @@ speedtest=1)
 	[ -z "$cur" ] && cur="-"
 	bps=0
 	if [ "$cur" != "-" ]; then
-		bps=$(curl -sL -x http://127.0.0.1:7890 -o /dev/null -m 16 -w '%{speed_download}' --max-time 13 'https://speed.cloudflare.com/__down?bytes=5000000' 2>/dev/null)
+		read_test_urls
+		bps=$(curl -sL -x http://127.0.0.1:7890 -o /dev/null -m 16 -w '%{speed_download}' --max-time 13 "$speed_url?bytes=5000000" 2>/dev/null)
 		[ -z "$bps" ] && bps=0
 	fi
 	# 机场延迟并行测（5 机场 ~3s 而非串行 15s）
@@ -336,9 +468,10 @@ speed=1*)
 		esac
 	fi
 
+	read_test_urls
 	OUT=$(curl -sS -m 30 -x http://127.0.0.1:7890 -o /dev/null \
 		-w '%{size_download} %{time_total}' \
-		"https://speed.cloudflare.com/__down?bytes=$BYTES" 2>/dev/null)
+		"$speed_url?bytes=$BYTES" 2>/dev/null)
 	if [ "$CHANGED" = "1" ] && [ -n "$PREV" ]; then
 		api_put "/proxies/Proxy" "{\"name\":\"$(json_escape "$PREV")\"}" >/dev/null 2>&1
 	fi
