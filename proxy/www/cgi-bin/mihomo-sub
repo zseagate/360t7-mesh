@@ -585,19 +585,40 @@ speedtest=1)
 	bps=0
 	if [ "$cur" != "-" ]; then
 		read_test_urls
-		bps=$(curl -sL -x http://127.0.0.1:7890 -o /dev/null -m 16 -w '%{speed_download}' --max-time 13 "$speed_url?bytes=5000000" 2>/dev/null)
+		bps=$(curl -sL -x http://127.0.0.1:7890 -o /dev/null -m 10 -w '%{speed_download}' --max-time 8 "$speed_url?bytes=3000000" 2>/dev/null)
 		[ -z "$bps" ] && bps=0
 	fi
-	# 顺序测各机场组延迟（不用并行 subshell，避免 CGI 写入问题）
-	groups=""; first=1
-	for g in $(grep '^  - name: ' /etc/mihomo/config.yaml 2>/dev/null | sed 's/.*name: //' | grep '^sub-'); do
-		d=$(curl -sS -m 8 -H "Authorization: Bearer $SECRET" "$API/proxies/$g/delay?timeout=3000&url=http://www.gstatic.com/generate_204" 2>/dev/null | sed -n 's/.*"delay":\([0-9]*\).*/\1/p')
-		[ -z "$d" ] && d=-1
-		[ "$first" -eq 0 ] && groups="$groups,"
-		first=0
-		groups="$groups{\"name\":\"$(json_escape "$g")\",\"delay\":$d}"
-	done
-	printf '{"current":"%s","bps":%s,"groups":[%s]}\n' "$(json_escape "$cur")" "$bps" "$groups"
+	# mihomo 服务端并行测全部节点（~3s），awk 聚合按订阅取 min delay
+	read_test_urls
+	du=$(printf '%s' "$delay_url" | sed 's/&/%26/g')
+	delays=$(curl -sS -m 15 -H "Authorization: Bearer $SECRET" "$API/group/Proxy/delay?url=$du&timeout=3000" 2>/dev/null)
+	prox=$(curl -sS -m 6 -H "Authorization: Bearer $SECRET" "$API/proxies" 2>/dev/null)
+	case "$delays" in
+		\{*)
+			tf=$(mktemp 2>/dev/null) || tf=/tmp/mihomo-st-$$.tmp
+			tf2="${tf}.sub"
+			printf '%s' "$delays" | jq -r 'to_entries[] | "\(.key)|\(.value)"' 2>/dev/null > "$tf"
+			printf '%s' "$prox" | jq -r '.proxies | to_entries[] | select(.key|startswith("sub-")) | .key as $sub | .value.all // [] | .[] | "\($sub)|\(.)"' 2>/dev/null > "$tf2"
+			groups=$(awk -F'|' '
+				NR==FNR { delay[$1]=$2; next }
+				{ sub_name=$1; node=$2; if (delay[node]+0 > 0) { if (!(sub_name in min) || delay[node]+0 < min[sub_name]) min[sub_name]=delay[node] } }
+				END { for (s in min) printf "%s|%d,", s, min[s] }
+			' "$tf" "$tf2" 2>/dev/null)
+			rm -f "$tf" "$tf2"
+			gj=""; first=1
+			OIFS="$IFS"; IFS=','
+			for part in $groups; do
+				[ -z "$part" ] && continue
+				sname="${part%%|*}"; sdelay="${part##*|}"
+				[ "$first" -eq 0 ] && gj="$gj,"
+				first=0
+				gj="$gj{\"name\":\"$(json_escape "${sname#sub-}")\",\"delay\":$sdelay}"
+			done
+			IFS="$OIFS"
+			printf '{"current":"%s","bps":%s,"groups":[%s]}\n' "$(json_escape "$cur")" "$bps" "$gj"
+			;;
+		*) printf '{"current":"%s","bps":%s,"groups":[]}\n' "$(json_escape "$cur")" "$bps" ;;
+	esac
 	exit 0 ;;
 speed=1*)
 	NODE=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^node=//p' | head -1)
