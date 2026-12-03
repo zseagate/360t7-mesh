@@ -209,8 +209,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		;;
 	global_mode)
 		case "$VAL" in
-			global|direct|rule) ;;
-			*) echo '{"ok":false,"msg":"非法模式（global/direct/rule）"}'; exit 0 ;;
+			rule|global) ;;
+			*) echo '{"ok":false,"msg":"非法模式（rule/global）"}'; exit 0 ;;
 		esac
 		code=$(api_put "/configs" "{\"mode\":\"$VAL\"}")
 		if [ "$code" = "204" ] || [ "$code" = "200" ]; then
@@ -383,8 +383,10 @@ status=1)
 	else
 		[ "$dnsup" = "127.0.0.1#1053" ] && dnsok=1
 	fi
-	printf '{"version":"%s","memMB":%s,"memTotalMB":%s,"uptime":%s,"dnsUpstream":"%s","dnsOK":%s}\n' \
-		"$(json_escape "$ver")" "$mem" "${tot:-0}" "$up" "$(json_escape "$dnsup")" "$dnsok"
+	gmode=$(grep -m1 '^mode:' /etc/mihomo/config.yaml 2>/dev/null | sed 's/.*mode: //')
+	[ -z "$gmode" ] && gmode="rule"
+	printf '{"version":"%s","memMB":%s,"memTotalMB":%s,"uptime":%s,"dnsUpstream":"%s","dnsOK":%s,"mode":"%s"}\n' \
+		"$(json_escape "$ver")" "$mem" "${tot:-0}" "$up" "$(json_escape "$dnsup")" "$dnsok" "$(json_escape "$gmode")"
 	exit 0 ;;
 rules=1)
 	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/rules" 2>/dev/null)

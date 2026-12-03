@@ -102,7 +102,6 @@
     <div style="display:flex;gap:6px;flex-wrap:wrap">
       <button class="mini ghost" id="mode-rule">规则分流</button>
       <button class="mini ghost" id="mode-global">全局代理</button>
-      <button class="mini ghost" id="mode-direct">全局直连</button>
     </div>
     <div class="hint" id="mode-msg" style="margin-top:4px"></div>
   </div>
@@ -365,32 +364,17 @@ $('proxy-toggle').onclick = async () => {
 };
 
 // ---- 全局模式 ----
-async function loadGlobalMode() {
-  try {
-    const j = await api('?mode=1');
-    // mode=1 返回的是 Proxy 组当前出口，不是全局 mode；全局 mode 从 config.yaml 读
-    const raw = await fetch('/cgi-bin/mihomo-sub?info=1').then(r => r.json()).catch(() => ({}));
-    // 直接读 config.yaml 的 mode 行（通过 status 端点不够，用 info 端点 + 额外请求）
-  } catch (e) {}
-}
-// 全局 mode 从 config.yaml 读
-async function getCurrentGlobalMode() {
-  // mihomo API 没有直接返回全局 mode 的端点，从 config.yaml 读
-  const r = await fetch('/cgi-bin/mihomo-sub?tuninfo=1').then(r => r.json()).catch(() => ({}));
-  return r._globalMode || 'rule';
-}
 async function setGlobalMode(m) {
   const j = await api(null, 'action=global_mode&v=' + m);
   $('mode-msg').textContent = j.msg;
   $('mode-msg').className = 'msg ' + (j.ok ? 'ok' : 'err');
   if (j.ok) {
-    ['mode-rule','mode-global','mode-direct'].forEach(id => $(id).className = 'mini ghost');
-    $( 'mode-' + m).className = 'mini on';
+    ['mode-rule','mode-global'].forEach(id => $(id).className = 'mini ghost');
+    $('mode-' + m).className = 'mini on';
   }
 }
 $('mode-rule').onclick = () => setGlobalMode('rule');
 $('mode-global').onclick = () => setGlobalMode('global');
-$('mode-direct').onclick = () => setGlobalMode('direct');
 
 // ---- 运行状态 ----
 function fmtUptime(s) {
@@ -408,6 +392,11 @@ async function loadStatus() {
       + ' ｜ 运行 <b>' + fmtUptime(j.uptime || 0) + '</b>'
       + ' ｜ DNS ' + (j.dnsOK ? '<b class="ok">链路正常</b>' : '<b class="err">异常</b>')
       + (j.dnsUpstream ? '（上游 ' + j.dnsUpstream + '）' : '（上游：运营商）');
+  // 全局模式高亮
+  if (j.mode) {
+    ['mode-rule','mode-global'].forEach(id => $(id).className = 'mini ghost');
+    $('mode-' + j.mode) && ($('mode-' + j.mode).className = 'mini on');
+  }
   } catch (e) {
     $('st-status').innerHTML = '<b class="err">mihomo 未运行或读取失败</b>';
   }
