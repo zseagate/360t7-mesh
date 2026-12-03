@@ -494,6 +494,8 @@ OAF（appfilter）配置空但 oafd 白跑。用户要求：**两台都部署 mi
   sub-xxx 是 select（不自动跳），但组内手动切会跨国家跳 IP；**风控敏感场景钉死单节点**（store-selected 记住），
   要 IP 稳定选 freesocks（单国美国）或地区组（出口国家固定）。
 - **面板密钥**：`cat /etc/mihomo/.secret`（客厅/卧室各一，明文不入 git）。
+  ⚠️ **本构建 `?secret=` 查询参数认证失效**（新旧 secret 都 401），API 认证要用
+  `Authorization: Bearer <secret>` header；metacubexd 面板若报 Unauthorized 是此原因。
 - **卧室面板已装**（2026-11-13）：metacubexd 15 文件 + `connect.html` 免登录，`9090/ui/` 200
   （卧室代理开着时可用）。两台面板齐。
 
