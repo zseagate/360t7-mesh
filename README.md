@@ -44,95 +44,101 @@
 
 ## 0. TL;DR（一句话版）
 
-用 **5G 单独一张 radio 建 802.11s mesh 回程**，两台的 `mesh_id`、SAE 密码、信道必须完全一致；
+用 **2.4G(radio0) 建 802.11s mesh 无线回程**，5G(radio1) 两台都纯给客户端（ch36/HE80/29dBm）；
 客厅作为主路由（DHCP），卧室做成**哑 AP**（关 DHCP/DNS、LAN 改同网段 IP）；
-两个 **802.11r/k/v**（漫游）必须同步打。
+两台 5G 同信道同 SSID，经 mesh 桥接后自动漫游；
+部署 **roam-steer v3**（纯建议式 11v 引导，不断线）处理边界弱信号客户端。
 而真正把人坑了一下午的，是 `/lib/netifd/wireless/mac80211.sh` 里一个
 **`frequency=5745.0` 浮点值导致 wpa_supplicant 拒认配置**的 bug——**不是 SAE 的问题**，
 也不是 encryption 用 `psk2` 的问题，别被表象骗了。
 
 ---
 
-## 1. 拓扑
+## 1. 拓扑（2026-11-13 重构后当前生效）
 
 ```
         客户端 (手机/电脑)                        客户端 (手机/笔记本)
             │  同一套 SSID，同一密码                   │
             ▼                                        ▼
- ┌──────────────────────────┐        802.11s mesh  ┌──────────────────────────┐
- │  客厅路由  192.168.10.1   │ ◄═══════5G ch149════►│  卧室路由  192.168.10.2   │
- │  (主路由 PPPoE, DHCP 开)   │        HE40/SAE     │  (哑 AP, DHCP/DNS 关)     │
- └──────────────────────────┘        mesh 回程      └──────────────────────────┘
-            ▏2.4G(ch6 HE20) 客户端AP     ▏2.4G(ch1 HE20) 客户端AP
-              │  客户端漫游时自动切到                    │
-              ▼  信号更好的那一台                       ▼
-              └── 同一局域网 192.168.10.0/24 ──────────┘
+ ┌──────────────────────────┐                      ┌──────────────────────────┐
+ │  客厅路由  192.168.10.1   │                      │  卧室路由  192.168.10.2   │
+ │  (主路由 PPPoE, DHCP 开)   │                      │  (哑 AP, DHCP/DNS 关)     │
+ │                          │                      │                          │
+ │ radio0(2.4G ch1/HE20):   │                      │ radio0(2.4G ch1/HE20):   │
+ │   wlan0 = mesh point  ◄═════════════════════════►│   wlan0 = mesh point     │
+ │   wlan0-1 = AP greenzx_2.4G                     │   wlan0-1 = AP greenzx_2.4G
+ │ radio1(5G ch36/HE80):    │                      │ radio1(5G ch36/HE80):    │
+ │   wlan1 = AP greenzx_5G  │                      │   wlan1 = AP greenzx_5G  │
+ └──────────────────────────┘   2.4G 802.11s mesh   └──────────────────────────┘
+                                (greenzx-mesh, ch1/HE20)
 ```
 
-- **两台之间只有 mesh 无线这一条路径**，没有网线直连。
-- `lan1/lan2/lan3` 全部桥在 `br-lan` 上，**STP 未开**（详见 §6 环路风险）。
-- 回程实测 **573.5 Mbps**（HE-MCS11 **40MHz** 2SS；80MHz 时为 1200.9 Mbps），
-  ping 跨 mesh ~1.0 ms。为提升边缘覆盖 deliberately 降到 40MHz，理由见 §6 坑 6。
+- **回程走 2.4G(radio0) 802.11s mesh**，5G(radio1) 两台都纯给客户端（无 mesh 占用）；
+- 两台 5G 同信道（ch36/HE80/29dBm）→ 客户端在客厅/卧室间自动漫游；
+- **两台之间只有 mesh 无线这一条路径**，没有网线直连；
+- `br-lan` **STP 未开**（详见 §6 环路风险）；
+- 回程物理上限 ~105-113Mbps（2.4G 隔墙 -85dBm），这是物理限制不是配置问题；
+- 5G 客户端链路：客厅近处 iPhone **895.68Mbps**（2SS HE80），卧室 **-53dBm / 1200.9Mbps**。
 
 ---
 
-## 2. 频道规划表（必须两台完全对齐的部分加粗）
+## 2. 频道规划表（当前生效，必须两台完全对齐的部分加粗）
 
 | 项 | 客厅（主） | 卧室（哑 AP） | 备注 |
 |---|---|---|---|
 | LAN IP | **192.168.10.1** | **192.168.10.2** | 卧室默认 192.168.1.1 必须改 |
-| 2.4G 信道 | **ch6 / HE20** | **ch1 / HE20** | 错开频道，别叠加 |
-| 5G 信道 / 带宽 | **ch149 / HE40 + noscan=1** | **ch149 / HE40 + noscan=1** | mesh 必须同频同带宽；40MHz 换 ~3dB 边缘灵敏度，见坑 6 |
-| 5G 发射功率 | **23 dBm** | **23 dBm**（必须对齐） | 一侧功率更高会把边界客户端吸住，见坑 6 |
-| SSID（2.4G） | `MainWiFi-2G` | 同名同密码 | |
-| SSID（5G） | `MainWiFi-5G` | 同名同密码 | |
+| 2.4G 信道 / 带宽 | **ch1 / HE20** | **ch1 / HE20** | mesh 绑 2.4G，两台同频 |
+| 2.4G 发射功率 | **27 dBm** | **27 dBm** | 2.4G 回程需要功率 |
+| 5G 信道 / 带宽 | **ch36 / HE80 + noscan=1** | **ch36 / HE80 + noscan=1** | 两台纯 AP（无 mesh），同信道自动漫游 |
+| 5G 发射功率 | **29 dBm** | **29 dBm** | 两台对齐，边界不吸人 |
+| SSID（2.4G） | `greenzx_2.4G` | 同名同密码 | |
+| SSID（5G） | `greenzx_5G` | 同名同密码 | |
 | encryption | `psk-mixed` | 同 | |
 | 802.11r | `ieee80211r=1, mobility_domain=4f57, ft_over_ds=1, ft_psk_generate_local=1` | **同，一字不差** | |
 | 802.11k | `ieee80211k=1` | 同 | |
 | 802.11v | `bss_transition=1, wnm_sleep_mode=1` | 同 | ⚠️ 注意键名不是 `ieee80211v`，见坑2 |
-| mesh | `mode=mesh, mesh_id=MeshBackhaul, network=lan, mesh_fwding=1` | 同 | 绑 5G radio |
-| mesh encryption | `sae`（或 `psk2`，效果一样，见坑1） | 同 | |
+| mesh | `mode=mesh, mesh_id=greenzx-mesh, network=lan, mesh_fwding=1, noscan=1` | 同 | **绑 radio0（2.4G）** |
+| mesh encryption | `none`（开放 mesh） | 同 | 2.4G mesh 不加密 |
 | DHCP | 开（唯一 DHCP） | **关**：`dhcp.lan.ignore=1`，并 `disable` dnsmasq/odhcpd | |
-| 其他 | hostname `livingroom` | hostname `bedroom` | 便于 mDNS 识别 |
+| roam-steer | `/usr/sbin/roam-steer` + init（30s 循环） | 同（各自管各自 BSS） | v3 纯建议式 11v |
+| 其他 | hostname `360t7` | — | |
 
 > ⚠️ 同 SSID 必须保证 **密码、加密方式、mobility_domain、802.11r/k/v 全部一致**，任何一个不一致都会导致漫游握手失败。
+> ⚠️ mesh 绑 **radio0（2.4G）**，不是 radio1（5G）——这是 2026-11-13 重构的核心变更。
 
 ---
 
-## 3. 客厅侧配置（只加一个 mesh 接口）
+## 3. 客厅侧配置（mesh 绑 radio0/2.4G，5G 纯 AP）
 
 ```sh
-# 1) 主信道钉死,禁止 hostapd 启动时自动换 primary
+# 1) 5G 主信道钉死
 uci set wireless.radio1.noscan='1'
 
-# 2) 漫游参数（三把 r/k/v）
-for r in default_radio0 default_radio1; do
-  uci set wireless.$r.ieee80211r='1'
-  uci set wireless.$r.mobility_domain='4f57'
-  uci set wireless.$r.ft_over_ds='1'
-  uci set wireless.$r.ft_psk_generate_local='1'
-  uci set wireless.$r.ieee80211k='1'
-  # 注意:这里写的是 bss_transition 而不是 ieee80211v!见坑2
-  uci set wireless.$r.bss_transition='1'
-  uci set wireless.$r.wnm_sleep_mode='1'
-done
+# 2) 漫游参数（三把 r/k/v，5G radio1）
+uci set wireless.default_radio1.ieee80211r='1'
+uci set wireless.default_radio1.mobility_domain='4f57'
+uci set wireless.default_radio1.ft_over_ds='1'
+uci set wireless.default_radio1.ft_psk_generate_local='1'
+uci set wireless.default_radio1.ieee80211k='1'
+uci set wireless.default_radio1.bss_transition='1'
+uci set wireless.default_radio1.wnm_sleep_mode='1'
 
-# 3) 802.11s mesh 回程
-uci set wireless.mesh5g=wifi-iface
-uci set wireless.mesh5g.device='radio1'
-uci set wireless.mesh5g.mode='mesh'
-uci set wireless.mesh5g.mesh_id='MeshBackhaul'
-uci set wireless.mesh5g.mesh_fwding='1'
-uci set wireless.mesh5g.network='lan'
-uci set wireless.mesh5g.encryption='sae'
-uci set wireless.mesh5g.key='<你的mesh密码>'
+# 3) 802.11s mesh 回程 —— 绑 radio0（2.4G）
+uci set wireless.mesh0=wifi-iface
+uci set wireless.mesh0.device='radio0'
+uci set wireless.mesh0.mode='mesh'
+uci set wireless.mesh0.mesh_id='greenzx-mesh'
+uci set wireless.mesh0.mesh_fwding='1'
+uci set wireless.mesh0.network='lan'
+uci set wireless.mesh0.noscan='1'
 uci commit wireless
 
-# 4) 应用 —— 注意用 down/up 而不是 reload
-wifi down radio1 && sleep 3 && wifi up radio1
+# 4) 应用（2.4G reload 不会断 5G）
+wifi reload radio0
+# mesh 接口名不写死，用 iw dev <if> info 判 type: mesh point
 ```
 
-## 4. 卧室侧配置（做哑 AP）
+## 4. 卧室侧配置（做哑 AP，mesh 绑 radio0/2.4G）
 
 ```sh
 # 0) 备份
@@ -151,60 +157,52 @@ uci commit dhcp
 /etc/init.d/dnsmasq stop && /etc/init.d/dnsmasq disable
 /etc/init.d/odhcpd stop && /etc/init.d/odhcpd disable
 
-uci set system.@system[0].hostname='bedroom'
-uci commit system
-
 # 2) 频道（与客厅对齐的部分,**必须一样**）
-uci set wireless.radio0.channel='1'      # 2.4G 与主路由错开
+uci set wireless.radio0.channel='1'
 uci set wireless.radio0.htmode='HE20'
-uci set wireless.radio1.channel='149'
-uci set wireless.radio1.htmode='HE40'
+uci set wireless.radio1.channel='36'
+uci set wireless.radio1.htmode='HE80'
 uci set wireless.radio1.noscan='1'
-uci set wireless.radio1.txpower='23'
+uci set wireless.radio1.txpower='29'
 
 # 3) SSID/密码/漫游 —— 与客厅一字不差
-uci set wireless.default_radio0.ssid='MainWiFi-2G'
+uci set wireless.default_radio0.ssid='greenzx_2.4G'
 uci set wireless.default_radio0.encryption='psk-mixed'
 uci set wireless.default_radio0.key='<WiFi密码>'
-uci set wireless.default_radio1.ssid='MainWiFi-5G'
+uci set wireless.default_radio1.ssid='greenzx_5G'
 uci set wireless.default_radio1.encryption='psk-mixed'
 uci set wireless.default_radio1.key='<WiFi密码>'
-for r in default_radio0 default_radio1; do
-  uci set wireless.$r.ieee80211r='1'
-  uci set wireless.$r.mobility_domain='4f57'
-  uci set wireless.$r.ft_over_ds='1'
-  uci set wireless.$r.ft_psk_generate_local='1'
-  uci set wireless.$r.ieee80211k='1'
-  uci set wireless.$r.bss_transition='1'
-  uci set wireless.$r.wnm_sleep_mode='1'
-done
+uci set wireless.default_radio1.ieee80211r='1'
+uci set wireless.default_radio1.mobility_domain='4f57'
+uci set wireless.default_radio1.ft_over_ds='1'
+uci set wireless.default_radio1.ft_psk_generate_local='1'
+uci set wireless.default_radio1.ieee80211k='1'
+uci set wireless.default_radio1.bss_transition='1'
+uci set wireless.default_radio1.wnm_sleep_mode='1'
 
-# 4) mesh —— 与客厅参数完全一致
-uci set wireless.mesh5g=wifi-iface
-uci set wireless.mesh5g.device='radio1'
-uci set wireless.mesh5g.mode='mesh'
-uci set wireless.mesh5g.mesh_id='MeshBackhaul'
-uci set wireless.mesh5g.mesh_fwding='1'
-uci set wireless.mesh5g.network='lan'
-uci set wireless.mesh5g.encryption='sae'
-uci set wireless.mesh5g.key='<同一个mesh密码>'
+# 4) mesh —— 绑 radio0（2.4G），与客厅参数完全一致
+uci set wireless.mesh0=wifi-iface
+uci set wireless.mesh0.device='radio0'
+uci set wireless.mesh0.mode='mesh'
+uci set wireless.mesh0.mesh_id='greenzx-mesh'
+uci set wireless.mesh0.mesh_fwding='1'
+uci set wireless.mesh0.network='lan'
+uci set wireless.mesh0.noscan='1'
 uci commit wireless
-wifi down radio1 && sleep 3 && wifi up radio1
+wifi reload radio0
 ```
 
 ## 5. 验收清单
 
 ```sh
-# Ⅰ 5G 上是否有 mesh 接口 + 它是不是真的在 802.11s
+# Ⅰ 2.4G 上是否有 mesh 接口 + 它是不是真的在 802.11s
 iw dev | grep -E "Interface|type"          # 应看到一个 type: mesh point
-# 注意：mesh 接口名不一定是 wlan1。radio1 上有 AP + mesh 两个 vif，
-# 谁叫 wlan1-1、谁叫 wlan1-2 取决于 netifd 创建顺序，重载后可能互换。
-iw dev <mesh接口> info                      # 应是 ch149/40MHz
+# mesh 接口名不写死：iw dev <if> info 判 type: mesh point
+iw dev <mesh接口> info                      # 应是 ch1/20MHz
 
 # Ⅱ mesh plink 状态(两台都看)
 iw dev <mesh接口> station dump | grep -E "^Station|plink|bitrate|signal"
 #    → plink: ESTAB
-#    → tx bitrate: 573.5 MBit/s 40MHz HE-MCS 11（HE80 时为 1200.9 MBit/s）
 
 # Ⅲ mpath 表
 iw dev <mesh接口> mpath dump                # 应有一条到对端的路
@@ -217,7 +215,10 @@ ping -c 5 -s 1400 192.168.10.1              # 大包也 0%
 brctl showmacs br-lan | awk 'NR>2 && $2=="no"{mac=$1;c[mac]++}END{for(m in c) if(c[m]>1)print "DUP:",m}'
 
 # Ⅵ 802.11r/k/v 是否真的在 hostapd 里生效(不是 uci 里"看起来开了")
-grep -E "bss_transition|wnm_sleep|rrm_neighbor|mobility_domain|ft_" /var/run/hostapd-phy0.conf
+grep -E "bss_transition|wnm_sleep|rrm_neighbor|mobility_domain|ft_" /var/run/hostapd-phy1.conf
+
+# Ⅶ 5G 两台同信道
+iw dev wlan1 info | grep channel            # 两台都应是 36
 ```
 
 ---
@@ -426,19 +427,19 @@ ubus call hostapd.wlan0   rrm_nr_get_own   # 2.4G
 HE80→HE40 后内容就从 `...00008095...` 变成 `...00007e95...`。
 文件已加入 `/etc/sysupgrade.conf` 保留清单。
 
-#### 为什么 5G 用 HE40 而不是 HE80
+#### 5G 回程 HE80 → HE40 → HE80 的历史
 
-两台 AP 与 mesh 共用同一个 radio，边界处实测两台都只剩 -75~-81dBm。
-40MHz 把同样的功率摊到一半子载波上，等于**每子载波 +3dB**，边缘重传明显下降，
-代价是峰值带宽和 mesh 回程腰斩（1200.9 → 573.5 Mbps）。属于"覆盖换峰值"的取舍：
+2026-11-11 曾将 5G HE80 降到 HE40（每子载波 +3dB 改善边缘重传），代价是 mesh 回程腰斩。
+2026-11-13 重构后 mesh 移到 2.4G，5G 不再有 mesh 占用，**恢复 HE80**：
 
 ```sh
-uci set wireless.radio1.htmode='HE40'   # 两台都要改，mesh 必须同带宽
+uci set wireless.radio1.htmode='HE80'   # 两台都要改
 uci commit wireless
 wifi reload radio1
+# 改带宽/信道后必须重新生成 /etc/roam-steer.neighbors
 ```
 
-`wifi reload radio1` 之后 **mesh 接口可能会改名**（`wlan1` → `wlan1-2`），
+⚠️ `wifi reload radio1` 之后 **mesh 接口可能会改名**（`wlan1` → `wlan1-2`），
 且不一定自动重建；必要时 `wifi down radio1; wifi up radio1`。改完记得重新生成邻居候选。
 
 **验证**：
@@ -484,18 +485,20 @@ ssh root@192.168.10.1 'chmod +x /usr/sbin/roam-stats
 
 ---
 
-## 7. 性能数据（本次实测）
+## 7. 性能数据（2026-11-13 重构后实测）
 
 | 指标 | 值 |
 |---|---|
-| mesh 链路速率 | **573.5 Mbit/s**（HE-MCS11 40MHz 2SS）；HE80 时 1200.9 Mbit/s |
-| 回程信号 | 客厅↔卧室 -37~-53 dBm（推荐 ≥ -65dBm，越好回程越稳） |
-| 单向实际吞吐 | HE80 时 **最高 522 Mbps**（文件落在 RAM 才跑得出；落 flash 会受限）；HE40 约减半 |
-| 延迟 | 跨 mesh ping 主路由 ~1.0 ms（无网络风暴时） |
-| iPhone 5G RSSI | 从 -77 dBm 提高到 **-52 dBm**（摆位带来的提升 >25dB，比改任何 radio 参数都管用） |
+| 2.4G mesh 回程信号 | 客厅↔卧室 -85 dBm（隔墙，物理限制） |
+| 2.4G mesh 回程吞吐 | **~105-113 Mbps**（稳定，2.4G 隔墙上限） |
+| 5G 客户端链路（客厅近处 iPhone） | **895.68 Mbps**（2SS HE80） |
+| 5G 客户端链路（卧室 iPhone SE2） | **-53 dBm / 1200.9 Mbps**（HE-MCS11 2SS / 28 重传） |
+| 跨 mesh 延迟 | ping ~3-8 ms（2.4G 回程） |
+| 漫游效果 | iPhone 从客厅走到卧室自动切到卧室 5G AP，信号 -81→-53dBm |
 
-> 💡 摆位是 mesh 组网**回报最高**的投入：回程我看到 -45 dBm 时一切都顺；
-> 弱到 -70 dBm 时哪怕配置全对，你的体验也只会是"卡、断、漫游抖"。
+> 💡 **物理上限**：2.4G 隔墙回程被卡在 ~110Mbps，这是物理限制不是配置问题。
+> 想卧室上 481Mbps 只能电力线或有线回程。5G 客户端链路本身已完美（1200Mbps），瓶颈只在回程。
+> 💡 **摆位是 mesh 组网回报最高的投入**：回程 -45 dBm 时一切都顺；弱到 -70 dBm 时再好的配置也只会卡。
 
 ---
 
@@ -523,7 +526,7 @@ Mesh 打通之后，同一套网络里再叠加「出国 + 去广告」。完整
 LAN 客户端 → dnsmasq:53 → mihomo DNS:1053（redir-host，DoH 上游）
                         ↘ TUN(mihomo0) → 规则分流
                                           ├─ RULE-SET,adblock → REJECT
-                                          ├─ 内网 / GEOIP,CN → DIRECT
+                                          ├─ 内网 / GEOIP,CN → DIRECT（国内 IP 旁路 TUN，481Mbps 满速）
                                           └─ 其余 → Proxy（地区组 / Auto / DIRECT）
 ```
 
@@ -533,7 +536,13 @@ LAN 客户端 → dnsmasq:53 → mihomo DNS:1053（redir-host，DoH 上游）
 | 订阅管理 | 中文网页 `http://<路由器IP>/mihomo/`，也可从 LuCI **服务 → 代理管理** 进入；最多 10 个订阅 |
 | 出口切换 | 默认锁定**单一地区**（同地区内换节点、出口国家不变，避免跨国跳变触发风控）；`Auto` 仅备选，另有 `DIRECT` 一键关停 |
 | 广告拦截 | anti-AD 约 9.9 万条，`adblock-update` 每天 4:30 自动更新并热重载 |
-| 备份 | `mihomo-backup` 每天 4:00 备份，保留 5 份、内容去重 |
+| 备份 | `mihomo-backup` 每天 4:00 备份，保留 5 份、内容去重，网页可手动删除 |
+| 连接管理 | 实时活跃连接列表，可单条/全部关闭 |
+| 分流验证 | 输入域名，分别经代理和直连测试，对比状态码与延迟 |
+| 节点详情 | 延迟列表点节点名展开类型/服务器/端口/传输/加密 |
+| 全局模式 | rule（规则分流）/ global（全局代理）一键切换 |
+| 日志查看 | 最近 30 条 mihomo 日志，error/warning 着色 |
+| 国内旁路 | `tun.route-exclude-address` 7456 条中国 IP 段不走 TUN，国内 Speedtest 132→481Mbps |
 
 ```sh
 # 部署（内核需先放到 /usr/bin/mihomo）
@@ -541,11 +550,12 @@ sh proxy/install.sh --dry-run
 sh proxy/install.sh
 ```
 
-⚠️ 三个关键点（详见 proxy/README.md 排坑）：
+⚠️ 四个关键点（详见 proxy/README.md 排坑）：
 
 1. 本固件没有 `firewall4`，**Nikki / OpenClash 这类基于 fw4 的方案装不上**，TUN 模式才是正解；
 2. `dnsmasq` 的 `server` 是 **list**，必须 `uci add_list` + `noresolv=1`；
-3. `mihomo0` 必须加进 LAN 防火区域，否则 LAN→tun 转发被丢。
+3. `mihomo0` 必须加进 LAN 防火区域，否则 LAN→tun 转发被丢；
+4. **卧室已卸载代理**（2026-11-24），代理只在客厅（192.168.10.1）运行；互斥为单向（客厅开代理探测卧室无响应→允许）。
 
 ---
 
@@ -556,7 +566,7 @@ sh proxy/install.sh
 ├── README.md                        ← 本篇
 ├── LICENSE                          ← MIT
 ├── patches/
-│   ├── fix-mesh-frequency.sh        ← 根治 mesh "frequency=5745.0" bug
+│   ├── fix-mesh-frequency.sh        ← 根治 mesh "frequency=5745.0" bug（2.4G 同样需要）
 │   └── apply-mesh-config.example.sh ← 两台的 uci 配置成稿（已脱敏）
 ├── scripts/
 │   ├── verify-mesh.sh               ← 一键验收脚本
@@ -566,14 +576,19 @@ sh proxy/install.sh
 └── proxy/                           ← 进阶：代理 + 去广告
     ├── README.md                    ← 完整说明与排坑
     ├── install.sh                   ← 一键部署（支持 --dry-run）
-    ├── gen-config.sh                ← 由订阅生成 config.yaml（含地区分组）
+    ├── gen-config.sh                ← 由订阅生成 config.yaml（含地区分组 + TUN 旁路）
     ├── regions.conf                 ← 地区分组定义
     ├── mihomo.init                  ← procd 自启
     ├── adblock-update.sh            ← 广告规则自动更新
     ├── chinaip-update.sh            ← 国内 IP 旁路表自动更新（cron 周一 05:00）
     ├── mihomo-backup.sh             ← 备份/恢复/轮转
-    ├── www/                         ← 中文管理页 + CGI 后端
+    ├── mihomo-switch.sh             ← 代理总开关（启停 + DNS 联动）
+    ├── www/
+    │   ├── mihomo/index.html         ← 中文管理页（订阅/出口/连接/日志/备份/地区/全局模式）
+    │   └── cgi-bin/mihomo-sub        ← CGI 后端（20+ 端点）
     └── luci/                        ← 挂到 LuCI「服务 → 代理管理」
+        ├── controller/mihomo_ui.lua
+        └── view/mihomo_ui.htm
 ```
 
 ## 11. 一键验收脚本
