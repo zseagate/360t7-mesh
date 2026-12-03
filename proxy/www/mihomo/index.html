@@ -864,7 +864,7 @@ async function spdFault() {
     const j = await api('?speedtest=1');
     const mbps = (Number(j.bps) * 8 / 1000000).toFixed(1);
     let h = '当前出口 <b>' + j.current + '</b> ｜ 实测 <b>' + mbps + ' Mbps</b><br>';
-    h += j.groups.map(g => {
+    h += j.groups.slice().sort((a, b) => (a.delay > 0 ? a.delay : 99999) - (b.delay > 0 ? b.delay : 99999)).map(g => {
       const nm = g.name.replace(/^sub-/, '') + ' ';
       if (g.delay <= 0) return nm + '<b class="err">超时/挂</b>';
       return nm + '<b class="' + msClass(g.delay) + '">' + g.delay + 'ms</b>';
