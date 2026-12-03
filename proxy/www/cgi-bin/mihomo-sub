@@ -601,8 +601,8 @@ speedtest=1)
 			printf '%s' "$prox" | jq -r '.proxies | to_entries[] | select(.key|startswith("sub-")) | .key as $sub | .value.all // [] | .[] | "\($sub)|\(.)"' 2>/dev/null > "$tf2"
 			groups=$(awk -F'|' '
 				NR==FNR { delay[$1]=$2; next }
-				{ sub_name=$1; node=$2; if (delay[node]+0 > 0) { if (!(sub_name in min) || delay[node]+0 < min[sub_name]) min[sub_name]=delay[node] } }
-				END { for (s in min) printf "%s|%d,", s, min[s] }
+				{ sub_name=$1; node=$2; seen[sub_name]=1; if (delay[node]+0 > 0) { if (!(sub_name in min) || delay[node]+0 < min[sub_name]) min[sub_name]=delay[node] } }
+				END { for (s in seen) { d = (s in min) ? min[s] : -1; printf "%s|%d,", s, d } }
 			' "$tf" "$tf2" 2>/dev/null)
 			rm -f "$tf" "$tf2"
 			gj=""; first=1
