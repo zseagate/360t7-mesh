@@ -588,29 +588,15 @@ speedtest=1)
 		bps=$(curl -sL -x http://127.0.0.1:7890 -o /dev/null -m 16 -w '%{speed_download}' --max-time 13 "$speed_url?bytes=5000000" 2>/dev/null)
 		[ -z "$bps" ] && bps=0
 	fi
-	tmpf=$(mktemp 2>/dev/null) || tmpf=/tmp/mihomo-st-$$.tmp
-	resf=$(mktemp 2>/dev/null) || resf=/tmp/mihomo-st2-$$.tmp
-	: > "$resf"
-	grep '^  - name: ' /etc/mihomo/config.yaml 2>/dev/null | sed 's/.*name: //' | grep '^sub-' > "$tmpf"
-	while read -r g; do
-		[ -z "$g" ] && continue
-		(
-			d=$(curl -sS -m 6 -H "Authorization: Bearer $SECRET" "$API/proxies/$g/delay?timeout=3000&url=http://www.gstatic.com/generate_204" 2>/dev/null | sed -n 's/.*"delay":\([0-9]*\).*/\1/p')
-			[ -z "$d" ] && d=-1
-			echo "$g|$d"
-		) >> "$resf" &
-	done < "$tmpf"
-	wait
+	# 顺序测各机场组延迟（不用并行 subshell，避免 CGI 写入问题）
 	groups=""; first=1
-	while read -r g; do
-		[ -z "$g" ] && continue
-		d=$(grep -F "^$g|" "$resf" 2>/dev/null | head -1 | cut -d'|' -f2)
+	for g in $(grep '^  - name: ' /etc/mihomo/config.yaml 2>/dev/null | sed 's/.*name: //' | grep '^sub-'); do
+		d=$(curl -sS -m 8 -H "Authorization: Bearer $SECRET" "$API/proxies/$g/delay?timeout=3000&url=http://www.gstatic.com/generate_204" 2>/dev/null | sed -n 's/.*"delay":\([0-9]*\).*/\1/p')
 		[ -z "$d" ] && d=-1
 		[ "$first" -eq 0 ] && groups="$groups,"
 		first=0
 		groups="$groups{\"name\":\"$(json_escape "$g")\",\"delay\":$d}"
-	done < "$tmpf"
-	rm -f "$tmpf" "$resf"
+	done
 	printf '{"current":"%s","bps":%s,"groups":[%s]}\n' "$(json_escape "$cur")" "$bps" "$groups"
 	exit 0 ;;
 speed=1*)
