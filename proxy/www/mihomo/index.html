@@ -675,14 +675,21 @@ async function loadBackups() {
     const j = await api('?backup_list=1');
     const el = $('backup-list');
     if (!j.length) { el.innerHTML = '<div class="empty">还没有备份</div>'; return; }
-    let h = '<table><tr><th>备份文件</th><th>大小</th></tr>';
+    let h = '<table><tr><th>备份文件</th><th>大小</th><th></th></tr>';
     for (const b of j) {
       h += '<tr><td>' + b.name + '</td><td>' + (b.sizeKB >= 1024
-        ? (b.sizeKB/1024).toFixed(1) + ' MB' : b.sizeKB + ' KB') + '</td></tr>';
+        ? (b.sizeKB/1024).toFixed(1) + ' MB' : b.sizeKB + ' KB')
+        + '</td><td><button class="mini danger" onclick="delBackup(\'' + b.name + '\')">删除</button></td></tr>';
     }
     el.innerHTML = h + '</table>';
   } catch (e) { $('backup-list').innerHTML = '<div class="empty">读取失败</div>'; }
 }
+window.delBackup = async function(name) {
+  if (!confirm('删除备份「' + name + '」？')) return;
+  const j = await api(null, 'action=backup_del&name=' + encodeURIComponent(name));
+  if (j.ok) loadBackups();
+  else alert(j.msg || '删除失败');
+};
 $('backup-now').onclick = async () => {
   const el = $('backup-msg');
   $('backup-now').disabled = true;

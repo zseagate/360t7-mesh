@@ -249,6 +249,20 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		fi
 		exit 0
 		;;
+	backup_del)
+		NAME=$(urldecode "$NAME")
+		case "$NAME" in
+			mihomo-backup-*.tgz) ;;
+			*) echo '{"ok":false,"msg":"非法文件名"}'; exit 0 ;;
+		esac
+		if rm -f "/root/$NAME" 2>/dev/null; then
+			echo '{"ok":true,"msg":"已删除"}'
+			logger -t mihomo-ui "删除备份: $NAME"
+		else
+			echo '{"ok":false,"msg":"删除失败"}'
+		fi
+		exit 0
+		;;
 	close_conn)
 		# 关闭单条连接：DELETE /connections/:id
 		CID=$(urldecode "$NAME")
