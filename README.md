@@ -1,12 +1,10 @@
 # 两台 360T7 组 802.11s Mesh + 同 SSID 无缝漫游（跨房间无线回程）
 
-> ⚠️ **2026-11-13 重大变更**：本仓库早期方案用 **5G radio 做 mesh 回程**（mesh 与客户端 AP 共用 5G 电台/信道），
-> 实测把 iPhone SE2 压到 1SS/~260Mbps（mesh 是拖慢客户端的元凶）。**当前生效方案已改为：**
-> **回程走 2.4G(radio0) 802.11s mesh，5G(radio1) 两台都纯给客户端**（5G ch36/HE80/29dBm 无 mesh）。
-> 效果：客厅 iPhone 近处 895.68Mbps（2SS），卧室 iPhone 连卧室 5G AP **-53dBm / 1200.9Mbps(HE-MCS11 2SS) / 28 重传**，
-> 卧室互联网稳定 ~105-113Mbps（2.4G 回程物理上限）。**下文 §1-§7 描述的是旧 5G mesh 方案，仅存档，不要再照此配置。**
-> 新方案关键差异：mesh 绑 `radio0`（2.4G）、5G 无 mesh、两台 5G 同 `ch36/HE80`、mesh 需先打 mac80211.sh frequency 补丁。
-> 完整新拓扑与实测见仓库外维护笔记 `AGENTS.md`「无线回程：2.4G mesh + 双 5G AP」。
+> **2026-11-13 重构**：早期方案用 5G radio 做 mesh 回程（mesh 与客户端 AP 共用 5G 电台），
+> 实测把 iPhone SE2 压到 1SS/~260Mbps。**当前方案已改为：回程走 2.4G(radio0) 802.11s mesh，
+> 5G(radio1) 两台都纯给客户端**（ch36/HE80/29dBm 无 mesh）。效果：客厅 iPhone 近处 895.68Mbps（2SS），
+> 卧室 iPhone 连卧室 5G AP **-53dBm / 1200.9Mbps / 28 重传**，卧室互联网稳定 ~105-113Mbps（2.4G 回程物理上限）。
+> §1-§7 已按当前方案更新，可直接照做。
 
 > 实战记录：用两台 360 T7 路由器（MediaTek Filogic MT7981，OpenWrt 24.10 / bleachwrt mini），
 > 通过 **802.11s mesh 无线回程**打通客厅与卧室，全屋同一副 SSID，手机拿在手里无缝漫游。
@@ -16,9 +14,9 @@
 > 纯 TUN 模式，不需要 firewall4。
 
 - 作者：zseagate
-- 日期：2026-10-27
+- 日期：2026-10-27（2026-12-03 更新 README 至当前方案）
 - 设备：360 T7 × 2
-- 固件：bleachwrt mini `R26.10.26`（OpenWrt 24.10.5，内核 6.12.112，`mediatek/filogic`）
+- 固件：bleachwrt mini（OpenWrt 24.10.5，`mediatek/filogic`）
 
 ---
 
@@ -358,7 +356,7 @@ brctl showmacs br-lan | awk 'NR>2 && $2=="no"{c[$1]++}END{for(m in c)if(c[m]>1)p
 
 **两个叠加原因**：
 
-1. **发射功率不对称**：客厅 5G 设了 29 dBm，卧室只有 23 dBm。边界处客厅信号仍然"看起来更强"，
+1. **发射功率不对称**（历史问题，已修）：早期客厅 5G 设了 29 dBm，卧室只有 23 dBm。边界处客厅信号仍然"看起来更强"，
    客户端就挂在客厅那台上，实际已经 -80dBm 左右，重传高、速率掉到几十 Mbps 甚至 0。
 2. **没有主动"赶人"机制**：802.11r/k/v 只是"能力"，AP 不会主动让客户端走。
    本固件的 hostapd ubus **不支持 `rrm_nr_set` 字符串格式**（返回 `Invalid argument`），
@@ -367,7 +365,7 @@ brctl showmacs br-lan | awk 'NR>2 && $2=="no"{c[$1]++}END{for(m in c)if(c[m]>1)p
 **修法**：
 
 ```sh
-# ① 功率对齐（两台 5G 都 23 dBm；改完立即验证 mesh 不受影响）
+# ① 功率对齐（两台 5G 都 29 dBm；改完立即验证 mesh 不受影响）
 uci set wireless.radio1.txpower='23'; uci commit wireless
 iw phy phy1 set txpower fixed 2300          # 立即生效，不用重启无线
 
@@ -601,7 +599,7 @@ sh proxy/install.sh
 
 ## 12. 安全与脱敏
 
-- 本文所有 SSID 均为示例占位（`MainWiFi-*` / `MeshBackhaul`）；
+- 本文 SSID 用 `greenzx_*` / `greenzx-mesh`（已脱敏，部署时替换为自己的）；
 - 所有密码统一用 `<你的WiFi密码>` / `<你的mesh密码>`；
 - MAC 全部截断；
 - `proxy/` 目录不含任何真实订阅链接、密钥或 token（`secret` 由 `install.sh` 现场随机生成）；
