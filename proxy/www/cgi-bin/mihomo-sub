@@ -338,7 +338,7 @@ case "$QUERY_STRING" in
 info=1)
 	IP=$(uci -q get network.lan.ipaddr)
 	printf '{"backend":"http://%s:9090","secret":"%s","max":%s,"count":%s}\n' \
-		"${IP:-192.168.10.1}" "$(secret)" "$MAX_SUBS" "$(count_subs)"
+		"${IP:-192.168.9.1}" "$(secret)" "$MAX_SUBS" "$(count_subs)"
 	exit 0 ;;
 proxy=1)
 	if [ -f /etc/mihomo/disabled ]; then en=0; else en=1; fi
