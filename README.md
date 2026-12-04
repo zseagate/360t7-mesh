@@ -1,10 +1,12 @@
 # 两台 360T7 组 802.11s Mesh + 同 SSID 无缝漫游（跨房间无线回程）
 
-> **2026-11-13 重构**：早期方案用 5G radio 做 mesh 回程（mesh 与客户端 AP 共用 5G 电台），
-> 实测把 iPhone SE2 压到 1SS/~260Mbps。**当前方案已改为：回程走 2.4G(radio0) 802.11s mesh，
-> 5G(radio1) 两台都纯给客户端**（ch36/HE80/29dBm 无 mesh）。效果：客厅 iPhone 近处 895.68Mbps（2SS），
-> 卧室 iPhone 连卧室 5G AP **-53dBm / 1200.9Mbps / 28 重传**，卧室互联网稳定 ~105-113Mbps（2.4G 回程物理上限）。
-> §1-§7 已按当前方案更新，可直接照做。
+> **2026-12-04 更新**：两台均已刷 **bleachwrt mini 24.10.5（内核 6.18.65）**，网段统一为
+> `192.168.9.0/24`（客厅 `.1` 主路由 PPPoE，卧室 `.2` 哑 AP）。**新固件已原生修复
+> `frequency=5745.0` 浮点坑**（`mac80211.sh` 1065 行 `print int($2)`），mesh 免打补丁；
+> 5G 恢复 **ch149/HE80**（手机近处实测 827.76Mbps）；光猫已换新改桥接，路由器 PPPoE 拨号成功。
+> §1-§7 已按当前方案更新，可直接照做。早期方案用 5G radio 做 mesh 回程（mesh 与客户端 AP
+> 共用 5G 电台），实测把 iPhone SE2 压到 1SS/~260Mbps——**当前方案回程走 2.4G(radio0)
+> 802.11s mesh，5G(radio1) 两台都纯给客户端**（ch149/HE80/29dBm 无 mesh）。
 
 > 实战记录：用两台 360 T7 路由器（MediaTek Filogic MT7981，OpenWrt 24.10 / bleachwrt mini），
 > 通过 **802.11s mesh 无线回程**打通客厅与卧室，全屋同一副 SSID，手机拿在手里无缝漫游。
@@ -14,9 +16,10 @@
 > 纯 TUN 模式，不需要 firewall4。
 
 - 作者：zseagate
-- 日期：2026-12-03
+- 日期：2026-12-04
 - 设备：360 T7 × 2
-- 固件：bleachwrt mini（OpenWrt 24.10.5，`mediatek/filogic`）
+- 固件：bleachwrt mini（OpenWrt 24.10.5，`mediatek/filogic`，内核 6.18.65）
+- 固件下载：[v2026.12.02 release](https://github.com/zseagate/360t7-mesh/releases/tag/v2026.12.02)
 
 ---
 
@@ -24,6 +27,7 @@
 
 | 日期 | 内容 |
 |---|---|
+| 2026-12-04 | **网段迁移 10→9 + 双机刷新固件**：两台统一 `192.168.9.x`（客厅 PPPoE 主路由 / 卧室哑 AP）；新固件浮点坑原生修复（免打补丁）；**mesh 接口必须 `network='lan'` 才进 br-lan**（缺该字段 plink ESTAB 但 L2 不通）；5G HE40→**HE80** 恢复（手机实测 827.76Mbps）；光猫换新改桥接，PPPoE 拨号成功；DoH 改 doh.pub 优先 + `ipv6:false` 防污染 AAAA；USB WiFi 网卡抢路由坑（Mac"代理没生效"元凶） |
 | 2026-12-03 | **README 同步至当前方案**：§1-§7 全面更新为 2.4G mesh + 双 5G AP 拓扑；代理章节补连接管理/分流验证/节点详情/全局模式/日志/国内旁路/备份删除/规则刷新；顶部警告块修正（不再标旧方案）；SSID 占位/功率值/固件版本对齐实际部署 |
 | 2026-12-03 | **mihomo 管理页 P2-P4**：连接管理（实时连接列表+关闭）、分流验证（域名经代理/直连对比）、节点详情（点节点名展开类型/服务器/端口/传输/加密）、日志查看器（30 条 mihomo 日志着色）、地区管理（页面增删分组）、TUN/GeoIP 信息展示、全局模式切换（rule/global）、订阅节点数统计 |
 | 2026-12-03 | **mihomo 管理页优化**：规则命中统计加手动刷新按钮；备份列表加手动删除按钮；删全局模式死代码+去 direct 按钮（避免与出口 DIRECT 重叠）+ status 端点加 mode 字段实现初始高亮 |
@@ -46,6 +50,7 @@
 - [4. 卧室侧配置（做哑 AP）](#4-卧室侧配置做哑-ap)
 - [5. 验收清单](#5-验收清单)
 - [6. ⚠️ 实战排坑记录](#6-️-实战排坑记录真坑都在这)
+- [6.5 双机重建实录（2026-12-04）](#65-双机重建实录2026-12-04刷新固件--网段迁移)
 - [7. 性能数据](#7-性能数据本次实测)
 - [8. 常见坑速查](#8-常见坑速查)
 - [9. 进阶：代理 + 广告拦截（mihomo）](#9-进阶代理--广告拦截mihomo)
@@ -59,13 +64,14 @@
 
 ## 0. TL;DR（一句话版）
 
-用 **2.4G(radio0) 建 802.11s mesh 无线回程**，5G(radio1) 两台都纯给客户端（ch36/HE80/29dBm）；
-客厅作为主路由（DHCP），卧室做成**哑 AP**（关 DHCP/DNS、LAN 改同网段 IP）；
+用 **2.4G(radio0) 建 802.11s mesh 无线回程**，5G(radio1) 两台都纯给客户端（ch149/HE80/29dBm）；
+客厅作为主路由（DHCP + PPPoE），卧室做成**哑 AP**（关 DHCP/DNS、LAN 改同网段 IP）；
 两台 5G 同信道同 SSID，经 mesh 桥接后自动漫游；
 部署 **roam-steer v3**（纯建议式 11v 引导，不断线）处理边界弱信号客户端。
 而真正把人坑了一下午的，是 `/lib/netifd/wireless/mac80211.sh` 里一个
 **`frequency=5745.0` 浮点值导致 wpa_supplicant 拒认配置**的 bug——**不是 SAE 的问题**，
 也不是 encryption 用 `psk2` 的问题，别被表象骗了。
+（注：**2026-12 固件 24.10.5 已原生修复此 bug**，新机免打补丁；旧固件仍需下面的补丁。）
 
 ---
 
@@ -76,24 +82,25 @@
             │  同一套 SSID，同一密码                   │
             ▼                                        ▼
  ┌──────────────────────────┐                      ┌──────────────────────────┐
- │  客厅路由  192.168.10.1   │                      │  卧室路由  192.168.10.2   │
+ │  客厅路由  192.168.9.1    │                      │  卧室路由  192.168.9.2    │
  │  (主路由 PPPoE, DHCP 开)   │                      │  (哑 AP, DHCP/DNS 关)     │
  │                          │                      │                          │
  │ radio0(2.4G ch1/HE20):   │                      │ radio0(2.4G ch1/HE20):   │
  │   wlan0 = mesh point  ◄═════════════════════════►│   wlan0 = mesh point     │
  │   wlan0-1 = AP greenzx_2.4G                     │   wlan0-1 = AP greenzx_2.4G
- │ radio1(5G ch36/HE80):    │                      │ radio1(5G ch36/HE80):    │
+ │ radio1(5G ch149/HE80):   │                      │ radio1(5G ch149/HE80):   │
  │   wlan1 = AP greenzx_5G  │                      │   wlan1 = AP greenzx_5G  │
  └──────────────────────────┘   2.4G 802.11s mesh   └──────────────────────────┘
                                 (greenzx-mesh, ch1/HE20)
 ```
 
 - **回程走 2.4G(radio0) 802.11s mesh**，5G(radio1) 两台都纯给客户端（无 mesh 占用）；
-- 两台 5G 同信道（ch36/HE80/29dBm）→ 客户端在客厅/卧室间自动漫游；
+- 两台 5G 同信道（ch149/HE80/29dBm）→ 客户端在客厅/卧室间自动漫游；
 - **两台之间只有 mesh 无线这一条路径**，没有网线直连；
 - `br-lan` **STP 未开**（详见 §6 环路风险）；
 - 回程物理上限 ~105-113Mbps（2.4G 隔墙 -85dBm），这是物理限制不是配置问题；
-- 5G 客户端链路：客厅近处 iPhone **895.68Mbps**（2SS HE80），卧室 **-53dBm / 1200.9Mbps**。
+- 5G 客户端链路：客厅近处 iPhone **895.68Mbps**（2SS HE80），卧室 **-53dBm / 1200.9Mbps**；
+- ⚠️ **mesh 接口必须 `network='lan'` 才会进 br-lan**——缺该字段时 plink ESTAB 但 L2 不通（ping 100% 丢）。
 
 ---
 
@@ -101,10 +108,10 @@
 
 | 项 | 客厅（主） | 卧室（哑 AP） | 备注 |
 |---|---|---|---|
-| LAN IP | **192.168.10.1** | **192.168.10.2** | 卧室默认 192.168.1.1 必须改 |
+| LAN IP | **192.168.9.1** | **192.168.9.2** | 卧室默认 192.168.1.1 必须改 |
 | 2.4G 信道 / 带宽 | **ch1 / HE20** | **ch1 / HE20** | mesh 绑 2.4G，两台同频 |
 | 2.4G 发射功率 | **27 dBm** | **27 dBm** | 2.4G 回程需要功率 |
-| 5G 信道 / 带宽 | **ch36 / HE80 + noscan=1** | **ch36 / HE80 + noscan=1** | 两台纯 AP（无 mesh），同信道自动漫游 |
+| 5G 信道 / 带宽 | **ch149 / HE80 + noscan=1** | **ch149 / HE80 + noscan=1** | 两台纯 AP（无 mesh），同信道自动漫游 |
 | 5G 发射功率 | **29 dBm** | **29 dBm** | 两台对齐，边界不吸人 |
 | SSID（2.4G） | `greenzx_2.4G` | 同名同密码 | |
 | SSID（5G） | `greenzx_5G` | 同名同密码 | |
@@ -161,10 +168,10 @@ BK=/root/config-backup-$(date +%Y%m%d-%H%M)
 cp -a /etc/config "$BK"
 
 # 1) LAN 换网段 + 变成哑 AP
-uci set network.lan.ipaddr='192.168.10.2'
+uci set network.lan.ipaddr='192.168.9.2'
 uci set network.lan.netmask='255.255.255.0'
-uci set network.lan.gateway='192.168.10.1'
-uci set network.lan.dns='192.168.10.1'
+uci set network.lan.gateway='192.168.9.1'
+uci set network.lan.dns='192.168.9.1'
 uci commit network
 
 uci set dhcp.lan.ignore='1'
@@ -175,7 +182,7 @@ uci commit dhcp
 # 2) 频道（与客厅对齐的部分,**必须一样**）
 uci set wireless.radio0.channel='1'
 uci set wireless.radio0.htmode='HE20'
-uci set wireless.radio1.channel='36'
+uci set wireless.radio1.channel='149'
 uci set wireless.radio1.htmode='HE80'
 uci set wireless.radio1.noscan='1'
 uci set wireless.radio1.txpower='29'
@@ -223,8 +230,8 @@ iw dev <mesh接口> station dump | grep -E "^Station|plink|bitrate|signal"
 iw dev <mesh接口> mpath dump                # 应有一条到对端的路
 
 # Ⅳ 跨 mesh 端到端(在哑 AP 上 ping 主路由)
-ping -c 5 192.168.10.1                      # 0% 丢包
-ping -c 5 -s 1400 192.168.10.1              # 大包也 0%
+ping -c 5 192.168.9.1                      # 0% 丢包
+ping -c 5 -s 1400 192.168.9.1              # 大包也 0%
 
 # Ⅴ 环路检测:同一 MAC 不应被学在多个端口
 brctl showmacs br-lan | awk 'NR>2 && $2=="no"{mac=$1;c[mac]++}END{for(m in c) if(c[m]>1)print "DUP:",m}'
@@ -233,7 +240,11 @@ brctl showmacs br-lan | awk 'NR>2 && $2=="no"{mac=$1;c[mac]++}END{for(m in c) if
 grep -E "bss_transition|wnm_sleep|rrm_neighbor|mobility_domain|ft_" /var/run/hostapd-phy1.conf
 
 # Ⅶ 5G 两台同信道
-iw dev wlan1 info | grep channel            # 两台都应是 36
+iw dev wlan1 info | grep channel            # 两台都应是 149
+
+# Ⅷ mesh 接口在桥里（2026-12-04 新增必查项）
+brctl show br-lan | grep wlan0              # mesh 接口必须出现在 br-lan 成员里
+                                            # 缺它 = plink ESTAB 但 L2 不通
 ```
 
 ---
@@ -262,6 +273,10 @@ wpa_supplicant: Line 17: failed to parse network block.
 wpa_supplicant 不接受小数 → 整个 network 块解析失败 → mesh 压根没启动。
 
 **一锤子修复**（两台都要打；overlay 可写层、重启保留；**sysupgrade 会丢失**）：
+
+> ⚠️ **2026-12 固件 24.10.5（内核 6.18.65）已原生修复此 bug**——`mac80211.sh` 第 1065 行
+> 已是 `print int($2)`，刷新固件**免打补丁**；旧固件（20260828 及更早）仍需下面这行。
+> 判断方法：`grep -n "print int" /lib/netifd/wireless/mac80211.sh`，有输出即已修复。
 
 ```sh
 # /lib/netifd/wireless/mac80211.sh 第 1065 行
@@ -337,7 +352,7 @@ grep -E "bss_transition|wnm_sleep|rrm_neighbor|mobility_domain|ft_" /var/run/hos
 
 ### 坑 4：卧室改 LAN IP 会留下"绑死在旧 IP"的服务
 
-把 LAN 从 `192.168.1.1` 改到 `192.168.10.2` 后，netifd 里的 `ifup lan` 只是换地址，
+把 LAN 从 `192.168.1.1` 改到 `192.168.9.2` 后，netifd 里的 `ifup lan` 只是换地址，
 **已经用旧地址 bind 的进程不会自动 rebind**：
 
 | 服务 | 现象 | 修法 |
@@ -383,13 +398,13 @@ brctl showmacs br-lan | awk 'NR>2 && $2=="no"{c[$1]++}END{for(m in c)if(c[m]>1)p
 
 ```sh
 # ① 功率对齐（两台 5G 都 29 dBm；改完立即验证 mesh 不受影响）
-uci set wireless.radio1.txpower='23'; uci commit wireless
-iw phy phy1 set txpower fixed 2300          # 立即生效，不用重启无线
+uci set wireless.radio1.txpower='29'; uci commit wireless
+iw phy phy1 set txpower fixed 2900          # 立即生效，不用重启无线
 
 # ② 部署 roam-steer：每 30s 扫一次，对弱信号客户端发「纯建议式」11v 引导（不断线）
-scp scripts/roam-steer.sh root@192.168.10.1:/usr/sbin/roam-steer
-scp scripts/roam-steer.init root@192.168.10.1:/etc/init.d/roam-steer
-ssh root@192.168.10.1 '/etc/init.d/roam-steer enable && /etc/init.d/roam-steer start'
+scp scripts/roam-steer.sh root@192.168.9.1:/usr/sbin/roam-steer
+scp scripts/roam-steer.init root@192.168.9.1:/etc/init.d/roam-steer
+ssh root@192.168.9.1 '/etc/init.d/roam-steer enable && /etc/init.d/roam-steer start'
 # 两台都要装：各自负责自己 BSS 上的客户端
 ```
 
@@ -470,8 +485,8 @@ logread | grep roam-steer                   # 正常应看到 "round n/3 (带候
 改完别靠感觉判断，直接按天统计：
 
 ```sh
-scp scripts/roam-stats.sh root@192.168.10.1:/usr/sbin/roam-stats   # 两台都装
-ssh root@192.168.10.1 'chmod +x /usr/sbin/roam-stats
+scp scripts/roam-stats.sh root@192.168.9.1:/usr/sbin/roam-stats   # 两台都装
+ssh root@192.168.9.1 'chmod +x /usr/sbin/roam-stats
   echo "17 * * * * /usr/sbin/roam-stats >/dev/null 2>&1" >> /etc/crontabs/root
   /etc/init.d/cron restart'
 ```
@@ -500,6 +515,41 @@ ssh root@192.168.10.1 'chmod +x /usr/sbin/roam-stats
 
 ---
 
+## 6.5 双机重建实录（2026-12-04：刷新固件 + 网段迁移）
+
+两台同时刷 bleachwrt mini 24.10.5（出厂配置），统一改网段 `192.168.9.x`。这次重建踩的坑：
+
+### 坑 7：mesh plink ESTAB 但 L2 不通——mesh 接口没进 br-lan
+
+新建 mesh 接口（`uci add wireless wifi-iface`）后**必须 set `network='lan'`**：
+```sh
+uci set wireless.<mesh接口>.network='lan'
+uci commit wireless
+brctl show br-lan | grep wlan0    # 验证 mesh 接口在桥成员里
+```
+缺该字段时 mesh 链路层正常（plink ESTAB），但流量不过桥——ping 100% 丢。
+验收清单已加 Ⅷ 项（2026-12-04）。
+
+### 坑 8：改 LAN IP 的脚本不能放在会断 SSH 的步骤后
+
+`network restart` 会断 SSH；若脚本随后还有步骤，SSH 一断脚本被杀，网络栈**半启动**
+（ARP 应答但端口全不应答）。正确做法：改 IP 放最后一步，或用 `nohup` 后台跑完整脚本。
+本次卧室路由卡死后**物理断电重启**才恢复（配置已 commit，重启后干净启动）。
+
+### 坑 9：Mac 上"代理没生效"——USB WiFi 网卡抢 default 路由
+
+Mac 同时有 PCI 有线 + USB WiFi 网卡时，USB 网卡连移动热点的 default 路由
+（metric 101）会抢走全部流量/DNS——表现为 google 打不开但手机（走家里 WiFi）正常。
+排查：`ip route | grep default` 看流量实际走哪块网卡；关掉该连接/网卡即恢复。
+**Mac 的稳定路径是有线（PCI→卧室→mesh→客厅→mihomo）**。
+
+### 新固件免打浮点补丁
+
+24.10.5 的 `mac80211.sh` 1065 行已原生 `print int($2)`（见坑 1 提示块），
+刷新固件后 mesh 直接可用——旧机备份 `mac80211.sh.bak-freq` 留作回退。
+
+---
+
 ## 7. 性能数据（2026-11-13 重构后实测）
 
 | 指标 | 值 |
@@ -508,6 +558,7 @@ ssh root@192.168.10.1 'chmod +x /usr/sbin/roam-stats
 | 2.4G mesh 回程吞吐 | **~105-113 Mbps**（稳定，2.4G 隔墙上限） |
 | 5G 客户端链路（客厅近处 iPhone） | **895.68 Mbps**（2SS HE80） |
 | 5G 客户端链路（卧室 iPhone SE2） | **-53 dBm / 1200.9 Mbps**（HE-MCS11 2SS / 28 重传） |
+| 5G 近处手机实测（2026-12-04 HE80 恢复后） | **827.76 Mbps**（1000M 套餐线路 ~684Mbps，PHY 天花板确认） |
 | 跨 mesh 延迟 | ping ~3-8 ms（2.4G 回程） |
 | 漫游效果 | iPhone 从客厅走到卧室自动切到卧室 5G AP，信号 -81→-53dBm |
 
@@ -570,7 +621,7 @@ sh proxy/install.sh
 1. 本固件没有 `firewall4`，**Nikki / OpenClash 这类基于 fw4 的方案装不上**，TUN 模式才是正解；
 2. `dnsmasq` 的 `server` 是 **list**，必须 `uci add_list` + `noresolv=1`；
 3. `mihomo0` 必须加进 LAN 防火区域，否则 LAN→tun 转发被丢；
-4. **卧室已卸载代理**（2026-11-24），代理只在客厅（192.168.10.1）运行；互斥为单向（客厅开代理探测卧室无响应→允许）。
+4. **卧室已卸载代理**（2026-11-24），代理只在客厅（192.168.9.1）运行；互斥为单向（客厅开代理探测卧室无响应→允许）。
 
 ---
 

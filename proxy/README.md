@@ -63,11 +63,11 @@ dnsmasq ──上游──► mihomo DNS 127.0.0.1:1053（redir-host）
 
 ```sh
 # 在路由器上直接下载（ghfast.top 镜像实测通；本机直连 GitHub 常被 reset，别用本机下）
-ssh root@192.168.10.1 'curl -sL -o /tmp/mihomo.gz \
+ssh root@192.168.9.1 'curl -sL -o /tmp/mihomo.gz \
   https://ghfast.top/https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz'
 
 # 验证 gz 完整后替换（⚠️ 必须先停 mihomo，见坑 12）
-ssh root@192.168.10.1 'gzip -t /tmp/mihomo.gz && \
+ssh root@192.168.9.1 'gzip -t /tmp/mihomo.gz && \
   /etc/init.d/mihomo stop && \
   gunzip -c /tmp/mihomo.gz > /usr/bin/mihomo && chmod 755 /usr/bin/mihomo && \
   /usr/bin/mihomo -v && /etc/init.d/mihomo start'
@@ -85,9 +85,9 @@ ls -l /dev/net/tun || opkg install kmod-tun
 
 ```sh
 # 先把本目录拷到路由器
-scp -r proxy root@192.168.10.1:/tmp/
-ssh root@192.168.10.1 'sh /tmp/proxy/install.sh --dry-run'   # 先看要做什么
-ssh root@192.168.10.1 'sh /tmp/proxy/install.sh'
+scp -r proxy root@192.168.9.1:/tmp/
+ssh root@192.168.9.1 'sh /tmp/proxy/install.sh --dry-run'   # 先看要做什么
+ssh root@192.168.9.1 'sh /tmp/proxy/install.sh'
 ```
 
 `install.sh` 会做这些事（可重复执行）：
