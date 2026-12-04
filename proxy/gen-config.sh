@@ -99,16 +99,17 @@ cat <<'STATIC3'
 dns:
   enable: true
   listen: 0.0.0.0:1053
-  ipv6: true
+  ipv6: false
   enhanced-mode: redir-host
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
   nameserver:
-    - https://223.5.5.5/dns-query
     - https://doh.pub/dns-query
+    - https://dns.alidns.com/dns-query
   proxy-server-nameserver:
-    - https://223.5.5.5/dns-query
+    - https://doh.pub/dns-query
+    - https://dns.alidns.com/dns-query
 STATIC3
 
 # ---- 订阅 (proxy-providers) ----

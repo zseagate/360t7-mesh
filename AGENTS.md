@@ -8,12 +8,12 @@
 
 | 角色 | 地址 | 固件 | 主机名 |
 |---|---|---|---|
-| 客厅（主路由，PPPoE + mihomo 代理） | `192.168.10.1` | `bleachwrt mini 20260828`（**老固件**，2026-11 换上的新机） | `360t7` |
-| 卧室（哑 AP） | `192.168.10.2` | `bleachwrt mini @`（较新） | — |
+| 客厅（主路由，PPPoE + mihomo 代理） | `192.168.9.1` | `bleachwrt mini 24.10.5`（内核 6.18.65） | `360t7` |
+| 卧室（哑 AP） | `192.168.9.2` | `bleachwrt mini 24.10.5`（同版本，用户手动刷） | — |
 
-- LAN 侧客户端通常在 `192.168.10.0/24`；本机（Mac mini）平时 `192.168.10.191`。
-- 两台均用 2.4G `802.11s` mesh（`greenzx-mesh`，ch1/HE20）做**无线回程**，5G（ch36/HE80/29dBm）**两台都只给客户端**（详见「无线回程：2.4G mesh + 双 5G AP」）。
-- **注意**：本机 Mac 的 `enp1s0f0`（有线）直接接**卧室 lan3**，可静态 IP `192.168.10.250` 直达卧室；`wlp2s0`（WiFi）可连客厅/卧室 5G。两台经 mesh 桥接后从任一 AP 都能管理另一台。
+- LAN 侧客户端通常在 `192.168.9.0/24`；本机（Mac mini）平时 `192.168.9.191`。
+- 两台均用 2.4G `802.11s` mesh（`greenzx-mesh`，ch1/HE20）做**无线回程**，5G（ch149/HE80/29dBm）**两台都只给客户端**（详见「无线回程：2.4G mesh + 双 5G AP」）。
+- **注意**：本机 Mac 的 `enp1s0f0`（有线）直接接**卧室 lan3**，可静态 IP `192.168.9.250` 直达卧室；`wlp2s0`（WiFi）可连客厅/卧室 5G。两台经 mesh 桥接后从任一 AP 都能管理另一台。
 - 管理本机时若 Mac WiFi 被其他网（如 `TopSpeed-5G-4451`）抢走，优先走 `enp1s0f0`→卧室→mesh→客厅 这条有线路径。
 
 ## 远程操作（重要）
@@ -30,7 +30,7 @@ cat > /tmp/opencode/rssh <<'EOF'
 SSH_ASKPASS=/tmp/opencode/ap.sh SSH_ASKPASS_REQUIRE=force \
   setsid -w ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   -o LogLevel=error -o PreferredAuthentications=password -o PubkeyAuthentication=no \
-  root@192.168.10.1 "$@"
+  root@192.168.9.1 "$@"
 EOF
 chmod +x /tmp/opencode/rssh
 
@@ -42,12 +42,12 @@ chmod +x /tmp/opencode/rssh
 ## 故障排查经验
 
 - 浏览器管理打不开但 SSH 正常时，先确认 80/443 是否监听：
-  `nc -zvw3 192.168.10.1 80`、`curl -sv http://192.168.10.1/`
+  `nc -zvw3 192.168.9.1 80`、`curl -sv http://192.168.9.1/`
 - **2026-11-20 排查结论**：LuCI **未登录**访问 `/cgi-bin/luci` 返回 **403 + `x-luci-login-required: yes`**
   是**正常行为**（要求登录），不是故障——登录页 HTML 完整、`root/<密码>` 模拟登录 302、登录后
   `/admin/` 200。若 LuCI 本身全通，问题在**浏览器/客户端**：优先**无痕窗口**（缓存旧 403/会话）、
-  用 `http://` 非 https（自签证书会拦）、确认连对 WiFi（192.168.10.x）、浏览器别设代理。
-  另注意 **ttyd 绑定 `192.168.10.1:7681`（-i br-lan），不监听 127.0.0.1**，`curl 127.0.0.1:7681`
+  用 `http://` 非 https（自签证书会拦）、确认连对 WiFi（192.168.9.x）、浏览器别设代理。
+  另注意 **ttyd 绑定 `192.168.9.1:7681`（-i br-lan），不监听 127.0.0.1**，`curl 127.0.0.1:7681`
   是 000 正常，别误判 ttyd 挂了。
 - 备用入口：ttyd 在 **7681** 端口（LuCI 的“终端”），HTTP 挂掉时它通常仍可用。
 - 关键日志：
@@ -70,7 +70,7 @@ chmod +x /tmp/opencode/rssh
   /etc/init.d/uhttpd restart
   ```
   验证：`/var/etc/ssl/engines.cnf` 仅剩注释头；`openssl version` 无报错；80/443 均在监听。
-- 上述修复已脚本化：`./fix-uhttpd-openssl.sh -H 192.168.10.1 -n` 先诊断，去掉 `-n` 执行修复
+- 上述修复已脚本化：`./fix-uhttpd-openssl.sh -H 192.168.9.1 -n` 先诊断，去掉 `-n` 执行修复
   （密码用 `ROUTER_PASS` 环境变量传入）。脚本自动备份配置，失败会回滚。
 - `/etc/init.d/openssl` 的 `START=13` 早于 `uhttpd`（`S50`），`uci commit` 后重启不会复发。
 - 排查 TLS 时 `/etc/uhttpd.crt` 本身有效（当前证书覆盖 2026-08 至 2028-08），不要误判为证书过期。
@@ -86,23 +86,23 @@ chmod +x /tmp/opencode/rssh
   - 卸载后 mesh 曾有瞬时丢包（2.4G -85dBm 边界抖动 + 路由表重建瞬间），数分钟稳定为 3~8ms 无丢包，非卸载造成。
   - **D 组小项（2026-11-17）**：`usb-modeswitch`、`usbutils`（两台）、卧室英文语言包 `luci-i18n-base/firewall/upnp-en` 一并卸掉（无依赖）。
 - Turbo ACC 的 init 脚本实际读取 `sw_flow` / `bbr_cca` / `fullcone_nat`，而 LuCI 配置里写的是 `fastpath` / `tcpcca` / `fullcone`，只改后者不生效。当前 BBR 通过 `turboacc.config.bbr_cca=1` 启用；`flow_offloading` 保持 `0`，避免以后与 PassWall 冲突。
-- 2.4G `radio0`：channel 6 / `HE20`；5G `radio1`：channel 149 / **`HE40`**（2026-11-11 由 HE80 下调，见文末）。
+- 2.4G `radio0`：channel 1 / `HE20`；5G `radio1`：channel 149 / **`HE80`**（2026-12-04 由 HE40 恢复，见「5G 信道迁移 ch36→ch149」节末尾）；两台均 commit 持久化。
 - 只重启 2.4G 用 `wifi reload radio0`（不会断 5G）；`wifi reload` 会重启全部无线，可能导致 SSH 断线。
 - 内存收益主要来自减少进程/端口；`free` 可用内存实际只增加约 5MB（haproxy 的 RSS 多为共享页），不要按 RSS 累加估算。
 
 ## 客户端识别与设备基线（2026-10-27）
 
 - 识别客户端优先用本机 `avahi-browse -art`（mDNS）看主机名/型号，**不要只看 MAC OUI**：
-  - `78:be:81:29:b5:72`（192.168.10.125）是 **FN-LINK 模组的 Android 电视盒子**，mDNS 名
+  - `78:be:81:29:b5:72`（192.168.9.125）是 **FN-LINK 模组的 Android 电视盒子**，mDNS 名
     `Android.local`，同时广播 `_leboremote._tcp`/HappyCast 和伪造的 `model=AppleTV2,1`，
     **不是 Apple 设备**，容易被误判。
 - Apple 侧的私有 MAC（iOS “私有 Wi-Fi 地址”）是**每个 SSID 不同**的，换到 2.4G 会变成
   另一个 MAC 和另一个 IP，不能靠 MAC 追踪；靠 mDNS 名（如 `iPhone-SE-2.local`）确认。
-- 已确认的 Apple 设备：`a8:8e:24:a5:8b:3b`=192.168.10.191 Mac mini（本机）、
-  `8a:d9:e8:4a:e7:1e`=192.168.10.172 iPhone SE 2（5G 边缘，-77~-83dBm，重传约 13%，
+- 已确认的 Apple 设备：`a8:8e:24:a5:8b:3b`=192.168.9.191 Mac mini（本机）、
+  `8a:d9:e8:4a:e7:1e`=192.168.9.172 iPhone SE 2（5G 边缘，-77~-83dBm，重传约 13%，
   空闲踢线频繁）；`a2:bc:6d:26:ea:13`(.102)、`74:e1:b6:16:02:14`(.175) 为离线 Apple 设备。
 - **iPhone SE2 私有 MAC 会轮替**（iOS 私有 WiFi 地址，约 4 周/重置网络变一次）：2026-11 确认
-  `46:0a:72:64:85:8c` → 2026-11-17 轮替为 **`5e:e5:c4:94:1c:b7`=192.168.10.160**（连卧室 5G，
+  `46:0a:72:64:85:8c` → 2026-11-17 轮替为 **`5e:e5:c4:94:1c:b7`=192.168.9.160**（连卧室 5G，
   -58dBm、tx 1200.9Mbps HE-MCS11 2SS、重传 20，链路健康）。别再用旧 MAC 找它。
 - 本机无线网卡是 **BCM4331**（`14e4:4331`，AirPort Extreme，仅 802.11n 3x3，最高 450Mbps
   @40MHz，Proprietary `wl` 驱动 6.30.223.271）。AP 是 2x2，所以 **HT40 / 270~300Mbps 已是上限**，
@@ -130,6 +130,17 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 - ⚠️ 孩子笔记本当时已关机，未复测；下次开机看 `iw dev wlan1 station dump` 的
   tx failed 增量（应 <5%）。
 
+**2026-12-04 更新：HE40 → HE80 恢复（当前生效）**
+
+- 背景：用户是 1000M 套餐（线路多流实测 ~684Mbps），手机近处贴 AP 测速仅 477——
+  对照 11-11 前 HE80 时代 ~800，确认是 HE40 的 PHY 573.5 天花板所致，非线路问题。
+- 已执行（两台 commit）：`uci set wireless.radio1.htmode=HE80` + `wifi reload radio1`；
+  ch149 80MHz 块干净（当初降 HE40 是防 ch36 污染），恢复风险可控。
+- `/etc/roam-steer.neighbors` 两台交叉更新为 HE80 NR（`...00008095...` 格式，
+  取各自 `ubus call hostapd.wlan1 rrm_nr_get_own` 第三字段）。
+- 验证：两台 `iw dev wlan1 info` 均 5745MHz/80MHz；客户端协商 780/720.6Mbps 80MHz 2SS；
+  mesh 互 ping 2~6ms 正常。
+
 ---
 
 ## 无线回程：2.4G mesh + 双 5G AP（2026-11-13 重构，当前生效）
@@ -139,19 +150,19 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 ### 拓扑（当前生效）
 
 ```
-客厅 192.168.10.1                    卧室 192.168.10.2
+客厅 192.168.9.1                     卧室 192.168.9.2
 ├─ radio0(2.4G ch1/HE20):            ├─ radio0(2.4G ch1/HE20):
 │   ├─ wlan0   = mesh point           │   ├─ wlan0   = mesh point
 │   └─ wlan0-1 = AP greenzx_2.4G      │   └─ wlan0-1 = AP greenzx_2.4G
-├─ radio1(5G ch36/HE80/29dBm):        ├─ radio1(5G ch36/HE80/29dBm):
+├─ radio1(5G ch149/HE80/29dBm):       ├─ radio1(5G ch149/HE80/29dBm):
 │   └─ wlan1   = AP greenzx_5G        │   └─ wlan1   = AP greenzx_5G
-└─ br-lan 192.168.10.1, dnsmasq 开     └─ br-lan 192.168.10.2, dnsmasq 关
+└─ br-lan 192.168.9.1, dnsmasq 开     └─ br-lan 192.168.9.2, dnsmasq 关
         ▲  ←── 2.4G 802.11s mesh（greenzx-mesh, ch1/HE20）──→  ▲
 ```
 
-- **两台 5G 都是纯 AP（ch36/HE80/29dBm/US），无 mesh 占用** → 客厅 iPhone 895 保留，卧室有自己 5G AP；
+- **两台 5G 都是纯 AP（ch149/HE80/29dBm/US），无 mesh 占用** → 客厅 iPhone 895 保留，卧室有自己 5G AP；
 - 回程走 **2.4G 802.11s mesh**（`mesh_id=greenzx-mesh`，ch1/HE20，`encryption=none`，`mesh_fwding=1`，`noscan=1`）；
-- 5G 两台同信道（ch36/HE80）→ 客户端在客厅/卧室间**自动漫游**（同 SSID、同信道、经 mesh 桥接）；
+- 5G 两台同信道（ch149/HE80）→ 客户端在客厅/卧室间**自动漫游**（同 SSID、同信道、经 mesh 桥接）；
 - 11v（`bss_transition=1`）+ roam-steer v3 兜底引导弱信号客户端。
 
 ### 实测效果（iPhone SE2 `46:0a:72:64:85:8c`）
@@ -168,7 +179,7 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 
 - **mac80211.sh frequency 浮点补丁**：`/lib/netifd/wireless/mac80211.sh` 第 1065 行 `print $2` → `print int($2)`（2.4G 的 `2412.0`/`2437.0` 浮点坑，**sysupgrade 会抹掉，升级后重打**；备份 `mac80211.sh.bak-freq`）。**新换的老固件机必须补**，否则 2.4G mesh 起不来。
 - mesh 接口名不写死：`iw dev <if> info` 判 `type: mesh point`（本固件建出 `wlan0`=mesh、`wlan0-1`=AP）。
-- **邻居 NR 必须重新生成**（改带宽/信道后）：5G 现在是 ch36/HE80，`/etc/roam-steer.neighbors` 内容要取**对端** 5G AP 的 `ubus call hostapd.wlan1 rrm_nr_get_own` 第三个字段（ch36 对应 `...00008024...`）。
+- **邻居 NR 必须重新生成**（改带宽/信道后）：5G 现在是 ch149/HE80，`/etc/roam-steer.neighbors` 内容要取**对端** 5G AP 的 `ubus call hostapd.wlan1 rrm_nr_get_own` 第三个字段（ch149/HE80 对应 `...00008095...`）。
 - 11v 正确键是 `bss_transition`（不是 `ieee80211v`）；`default_radio1.bss_transition=1`。
 - 客厅已部署 `/usr/sbin/roam-steer`（仓库 `scripts/roam-steer.sh`）+ `/etc/init.d/roam-steer`（enable，30s 循环）+ `/etc/roam-steer.neighbors`；卧室沿用旧部署（邻居已更新）。
 - `roam-steer`、`roam-steer.neighbors`、`roam-stats`、`/usr/sbin/roam-steer` 已入 `/etc/sysupgrade.conf`。
@@ -186,7 +197,7 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 
 > ⚠️ 本节描述的是旧方案（5G 802.11s mesh ch149 + 双 AP 漫游）。该方案已被 2026-11-13 的「无线回程：2.4G mesh + 双 5G AP」取代——旧方案把 mesh 和客户端 AP 共用 5G 电台，是 iPhone 只有 ~260Mbps 的元凶。以下内容仅存档，**不要再照此配置**。
 
-拓扑：客厅 360T7 = `192.168.10.1`（主路由，PPPoE），卧室 360T7 = `192.168.10.2`（哑 AP）。
+拓扑：客厅 360T7 = `192.168.9.1`（主路由，PPPoE），卧室 360T7 = `192.168.9.2`（哑 AP）。
 两台通过 **802.11s mesh 回程**（`mesh_id=greenzx-mesh`，绑 5G ch149/HE40）打通同一二层。
 
 | 项 | 客厅 | 卧室 |
@@ -195,7 +206,7 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 | 5G | ch149 / HE40 `noscan=1` txpwr **23** | ch149 / HE40 `noscan=1` txpwr 23 |
 | SSID | `greenzx_5G` / `greenzx_2.4G` | **完全相同**，`psk-mixed`，同密码 |
 | mesh | `wlan1`（mesh point，入 br-lan） | 同 |
-| LAN | 192.168.10.1，dnsmasq **开** | 192.168.10.2，dnsmasq/odhcpd **关**，`dhcp.lan.ignore=1` |
+| LAN | 192.168.9.1，dnsmasq **开** | 192.168.9.2，dnsmasq/odhcpd **关**，`dhcp.lan.ignore=1` |
 | 漫游 | 11r `md=4f57` `ft_over_ds=1` `ft_psk_generate_local=1` + 11k + **11v** | 同（**必须一致**） |
 
 实测：mesh `plink ESTAB`、40MHz 下 573.5 Mbps HE-MCS11（80MHz 时 1200.9 Mbps）、-38~-53dBm、卧室 ping 客厅 ~1.0ms。
@@ -244,12 +255,12 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 
 ### 卧室改 LAN IP 的副作用
 
-LAN 从 `192.168.1.1` 改到 `192.168.10.2` 后，**按旧地址 bind 的服务不会自动换**，需重启：
-- `ttyd`（原监听 192.168.1.1:7681 → 已 restart，现监听 192.168.10.2:7681）
+LAN 从 `192.168.1.1` 改到 `192.168.9.2` 后，**按旧地址 bind 的服务不会自动换**，需重启：
+- `ttyd`（原监听 192.168.1.1:7681 → 已 restart，现监听 192.168.9.2:7681）
 - 检查命令：`netstat -lnt | grep "192.168.1.1"`
 
 管理机侧：有线 profile `有线连接 1` 已改 **DHCP**（原静态 192.168.1.178 会失效），
-拿到 `192.168.10.178`；无线 profile `living24g-2471`（锁客厅 BSSID）/ `bedroom5g`（静态 192.168.1.200）备用。
+拿到 `192.168.9.178`；无线 profile `living24g-2471`（锁客厅 BSSID）/ `bedroom5g`（静态 192.168.1.200）备用。
 
 ## 手机断联排查 + roam-steer v3 + 5G 降 HE40（2026-11-11）
 
@@ -484,7 +495,7 @@ OAF（appfilter）配置空但 oafd 白跑。用户要求：**两台都部署 mi
   偶发抖动；要更快境外需换付费机场。**iPhone SE2 无线/mesh 均好，卡顿 100% 在机场出口**。
 - **机场波动极大（2026-11-20 重测）**：**freesocks1/2/3 全挂**（<0.3Mbps，昨天还 15Mbps）、
   **Kitty 13Mbps 成最快**（短时 13/长时 6Mbps）、Matcha 6Mbps、vyunyun 0.1Mbps。
-  当天出口 sub-freesocks2 仅 0.28Mbps → **Mac(192.168.10.191) 境外卡顿元凶**（无线/国内均好），
+  当天出口 sub-freesocks2 仅 0.28Mbps → **Mac(192.168.9.191) 境外卡顿元凶**（无线/国内均好），
   已切 **Kitty**（美国 Akamai）。⚠️ **免费机场节点日间波动大**，境外慢优先看当前出口节点
   （管理页/面板），不是无线/网络问题；要稳定高速需付费机场。
   **最多 10 个**。
@@ -511,8 +522,8 @@ OAF（appfilter）配置空但 oafd 白跑。用户要求：**两台都部署 mi
 | 配置 | `/etc/mihomo/config.yaml`（由 `/etc/mihomo/gen-config.sh` 生成） |
 | 订阅列表 | `/etc/mihomo/subs.list`，每行 `名称|URL` |
 | 服务 | `/etc/init.d/mihomo`（procd，enable） |
-| 订阅管理页 | `http://192.168.10.1/mihomo/`（CGI：`/www/cgi-bin/mihomo-sub`，无鉴权，仅 LAN） |
-| 面板 | `http://192.168.10.1:9090/ui/`（metacubexd），secret 在 `/etc/mihomo/.secret` |
+| 订阅管理页 | `http://192.168.9.1/mihomo/`（CGI：`/www/cgi-bin/mihomo-sub`，无鉴权，仅 LAN） |
+| 面板 | `http://192.168.9.1:9090/ui/`（metacubexd），secret 在 `/etc/mihomo/.secret` |
 | DNS | dnsmasq `:53` → `127.0.0.1#1053`（mihomo，redir-host）→ DoH 223.5.5.5/doh.pub |
 | 分流 | `RULE-SET,adblock,REJECT` → 内网直连 → `GEOIP,CN,DIRECT` → `MATCH,Proxy` |
 | 去广告 | `/etc/mihomo/rules/anti-ad.txt`（anti-AD 转纯域名，98,845 条） |
@@ -579,7 +590,7 @@ metacubexd（`:9090/ui/`）把后端存在 `localStorage`：
 **入口**：LuCI `服务 → 代理管理`（挂载实现：lua 控制器
 `/usr/lib/lua/luci/controller/mihomo_ui.lua` + 视图 `/usr/lib/lua/luci/view/mihomo_ui.htm`，
 用 iframe 内嵌 `/mihomo/`；两个文件都在 `/etc/sysupgrade.conf` 里）。也仍可直接访问
-`http://192.168.10.1/mihomo/`。
+`http://192.168.9.1/mihomo/`。
 
 网页可做三件事：
 
@@ -685,12 +696,12 @@ adblock-update --status     # 查看当前规则条数与 mihomo 侧条数
 ### 面板 secret 的持久化（重要）
 
 - secret 存在路由器 `/etc/mihomo/.secret`（600），**不在浏览器**——清浏览器/重装系统都不影响，回
-  `http://192.168.10.1/mihomo/` 页面即可看到；或 SSH `cat /etc/mihomo/.secret`。
+  `http://192.168.9.1/mihomo/` 页面即可看到；或 SSH `cat /etc/mihomo/.secret`。
 - 已把 `/etc/mihomo/`、`/usr/bin/mihomo`、`/etc/init.d/mihomo`、`/www/mihomo/`、
   `/www/cgi-bin/mihomo-sub` 写入 `/etc/sysupgrade.conf`，**sysupgrade 升级固件会保留**（含内核/订阅/密钥/面板）。
 - 网页上可改自定义密钥（字母数字 `_ . -`，≥8 位），改完自动重启生效。
 - 只有 **恢复出厂设置（reset）** 会清掉 overlay 全部内容，需重装；建议改完配置后本机留一份：
-  `ssh root@192.168.10.1 'tar czf - /etc/mihomo' > mihomo-backup-$(date +%F).tgz`
+  `ssh root@192.168.9.1 'tar czf - /etc/mihomo' > mihomo-backup-$(date +%F).tgz`
 
 ### 一键备份脚本 `mihomo-backup`（路由器上）
 
@@ -720,7 +731,39 @@ mihomo-backup clean           # 只做轮转清理
 - BusyBox tar **不支持 `--exclude`**，脚本用 `-X 排除文件`（成员名去掉了开头 `/`）。
 - tar 解压**不会删除**归档里不存在的文件，恢复只覆盖同名文件。
 - 备份在 `/root`（同一块 flash），**防不了 flash 损坏/恢复出厂**；真正的异地备份要拉到本机：
-  `scp root@192.168.10.1:/root/mihomo-backup-*.tgz ./`
+  `scp root@192.168.9.1:/root/mihomo-backup-*.tgz ./`
+
+## 网段迁移 10→9 + 双机重建（2026-12-04，当前生效）
+
+**背景**：客厅换新固件机（bleachwrt mini 24.10.5 / 内核 6.18.65），卧室用户手动刷同版本，
+两台统一改网段 `192.168.9.0/24`（客厅 `.1` 主路由 + PPPoE，卧室 `.2` 哑 AP）。
+
+### 与旧记录的差异（重要）
+
+- **两台固件均为 bleachwrt mini 24.10.5 / 内核 6.18.65**；新固件 `mac80211.sh` 第 1065 行
+  已原生 `print int($2)`，**浮点坑不用再打补丁**（旧机备份 `mac80211.sh.bak-freq` 仍在）。
+- **mesh 接口必须 `network='lan'` 才会进 br-lan**：客厅新固件机 mesh 段缺该字段导致
+  mesh plink ESTAB 但 L2 不通（ping 100% 丢）。`uci add wireless wifi-iface` 新建 mesh
+  段后务必 set `network='lan'`，验证 `brctl show br-lan` 含 `wlan0`。
+- 卧室出厂配置（SSID `BleachWrt`、5G ch36/HE80）已全套重建：同 SSID/密码/ch149/HE80、
+  2.4G ch1/HE20、mesh、LAN 9.2、`dhcp.lan.ignore=1`。
+- Mac 管理路径：有线 `enp1s0f0`→卧室 LAN，profile `bedroom-wired` 静态 `192.168.9.250/24`
+  （网关+DNS 指客厅 `.1`，走 mihomo 解析）；WiFi `greenzx_5G` 会自动漫游两台（mesh 通后
+  正常上网），锁客厅 BSSID 用 `living5g-lock`。
+- ⚠️ **USB WiFi 网卡（wlp2s0）连移动热点时其 default 路由（metric 101）会抢走 Mac 全部
+  流量/DNS**——表现为"代理没生效"、google 打不开但手机正常。关掉该连接/网卡即恢复，
+  有线路径（PCI→卧室→mesh→客厅→mihomo）才是 Mac 的稳定管理/上网路径。
+- **mesh 信号不对称**（客厅看卧室 -90dBm / 卧室看客厅 -43dBm），疑摆放位置差异，功能正常。
+- 卧室 roam-steer/roam-stats 已部署（neighbors 写客厅 NR），sysupgrade.conf + cron 齐。
+
+### 验证结果
+
+- mesh `plink ESTAB`，两台互 ping 0% 丢（0.8~4ms）；Mac 漫游到卧室 AP 经 mesh 上网
+  baidu 200 / 8.8.8.8 ~200ms ✅
+- 光猫已换新并改桥接，路由器 PPPoE 拨号成功：WAN 公网 IP（110.177.x.x），
+  ping 8.8.8.8 ~182ms、baidu 200、mihomo 出口香港 ✅
+- ⚠️ 教训：**改 LAN IP 的脚本不能放在会断 SSH 的步骤后**（network restart 断连导致
+  卧室网络栈半启动、ARP 通但端口全不应答，需物理断电重启恢复）。
 
 ## 操作约束
 
