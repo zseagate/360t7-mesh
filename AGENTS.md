@@ -139,7 +139,7 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 - `/etc/roam-steer.neighbors` 两台交叉更新为 HE80 NR（`...00008095...` 格式，
   取各自 `ubus call hostapd.wlan1 rrm_nr_get_own` 第三字段）。
 - 验证：两台 `iw dev wlan1 info` 均 5745MHz/80MHz；客户端协商 780/720.6Mbps 80MHz 2SS；
-  mesh 互 ping 2~6ms 正常。
+  mesh 互 ping 2~6ms 正常。手机近处实测 **827.76Mbps**（11-11 前 HE80 基线 ~800，恢复确认）。
 
 ---
 
