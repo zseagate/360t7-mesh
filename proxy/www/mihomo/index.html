@@ -140,6 +140,9 @@
     <button class="ghost" id="speed-cur">测节点速度</button>
     <button class="ghost" id="delay-all">测全部节点延迟</button>
   </div>
+  <!-- 结果紧跟按钮（点击后无需滚动找结果） -->
+  <div id="spd-fault-msg" class="msg" style="margin-top:8px"></div>
+  <div id="speed-msg" class="msg" style="margin-top:8px"></div>
   <div class="hint" style="margin-top:8px">
     <b>诊断出口</b>：不切出口，测当前出口吞吐 + 各机场挂没挂（并行，~3s）——定位是节点慢还是机场挂。<br>
     <b>测节点速度</b>：临时切到指定节点测下载（默认当前出口），测完自动恢复；横向对比节点吞吐。<br>
@@ -158,8 +161,6 @@
     <button class="mini ghost" id="test-url-save" style="margin-top:6px">保存测试端点</button>
     <span class="hint" id="test-url-msg"></span>
   </div>
-  <div id="spd-fault-msg" class="msg" style="margin-top:8px"></div>
-  <div id="speed-msg" class="msg" style="margin-top:8px"></div>
   <input id="delay-filter" placeholder="过滤节点…" style="margin-top:10px" autocomplete="off">
   <div id="nodes" style="margin-top:10px; max-height:340px; overflow:auto"></div>
 </div>
