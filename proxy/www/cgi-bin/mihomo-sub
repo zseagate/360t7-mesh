@@ -17,6 +17,7 @@
 #   GET ?status=1     -> 运行状态 {version,memMB,memTotalMB,uptime,dnsUpstream,dnsOK}
 #   GET ?rules=1     -> 规则命中统计 [{name,proxy,hits,misses}]
 #   GET ?exitip=1    -> 出口验证 {direct,proxy}（ip|country）
+#   GET ?netlag=1    -> 网络延迟 {avg, items[{name,ms}]}（Google/Cloudflare/GitHub 经当前出口）
 #   GET ?connections=1 -> 活跃连接 [{id,domain,sourceIP,proxy,rule,upload,download}]
 #   GET ?nodestats=1 -> 订阅节点数 [{name,total}]
 #   GET ?nodetail=<name> -> 节点详情 {type,server,port,udp,network}
@@ -414,6 +415,26 @@ exitip=1)
 		d="-"; p=$(geo -x http://127.0.0.1:7890)
 	fi
 	printf '{"direct":"%s","proxy":"%s"}\n' "$(json_escape "$d")" "$(json_escape "$p")"
+	exit 0 ;;
+netlag=1)
+	px=""
+	[ -f /etc/mihomo/disabled ] || px="-x http://127.0.0.1:7890"
+	set -- "Google|https://www.google.com/generate_204" "Cloudflare|https://cp.cloudflare.com/" "GitHub|https://github.com"
+	items=""; sum="0"; cnt=0
+	for pair in "$@"; do
+		name="${pair%%|*}"; url="${pair##*|}"
+		t=$(curl -sS -m 10 -o /dev/null -w '%{time_total}' $px "$url" 2>/dev/null)
+		case "$t" in ''|*[!0-9.]*) t=-1 ;; esac
+		tms=$(awk -v t="$t" 'BEGIN{printf "%.0f", t*1000}')
+		[ -n "$items" ] && items="$items,"
+		items="$items{\"name\":\"$name\",\"ms\":$tms}"
+		if [ "$t" != "-1" ]; then
+			sum=$(awk -v a="$sum" -v t="$t" 'BEGIN{printf "%.3f", a+t}')
+			cnt=$((cnt+1))
+		fi
+	done
+	avg=$([ "$cnt" -gt 0 ] && awk -v s="$sum" -v c="$cnt" 'BEGIN{printf "%.0f", s*1000/c}' || echo -1)
+	printf '{"avg":%s,"items":[%s]}\n' "${avg:--1}" "$items"
 	exit 0 ;;
 connections=1)
 	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/connections" 2>/dev/null)

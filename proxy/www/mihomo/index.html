@@ -110,6 +110,18 @@
 </div>
 
 <div class="card">
+  <h2>网络延迟</h2>
+  <div style="display:flex; gap:8px; flex-wrap:wrap">
+    <button class="ghost" id="netlag-btn">测试延迟</button>
+  </div>
+  <div id="netlag-msg" class="msg" style="margin-top:8px"></div>
+  <div class="hint" style="margin-top:8px">
+    依次请求 <b>Google / Cloudflare / GitHub</b>（经当前出口），测往返耗时。<br>
+    平时 &lt;300ms 正常；&gt;800ms 说明出口节点拥堵或机场抖动，换节点/换机场。
+  </div>
+</div>
+
+<div class="card">
   <h2>当前出口</h2>
   <div class="modes" id="modes"><span class="empty">读取中…</span></div>
   <div class="hint">
@@ -255,7 +267,7 @@
     <button class="mini ghost" id="sec-copy">复制</button>
   </div>
   <div style="margin-top:12px">
-    <a id="panel-link" href="http://192.168.10.1:9090/ui/" target="_blank" style="color:#2b6cff;text-decoration:none;font-size:14px">打开面板（自动登录，切节点/看延迟） →</a>
+    <a id="panel-link" href="http://192.168.9.1:9090/ui/" target="_blank" style="color:#2b6cff;text-decoration:none;font-size:14px">打开面板（自动登录，切节点/看延迟） →</a>
   </div>
 </div>
 
@@ -422,6 +434,17 @@ $('exitip-btn').onclick = async () => {
       : '<b>' + fmt2(j.direct) + '</b>';
     const proxy = j.proxy === '-' ? '<span class="err">代理未开启</span>' : '<b>' + fmt2(j.proxy) + '</b>';
     el.innerHTML = '直连出口：' + direct + ' ｜ 代理出口：' + proxy;
+    el.className = 'msg ok';
+  } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
+};
+$('netlag-btn').onclick = async () => {
+  const el = $('netlag-msg');
+  el.textContent = '测量中…'; el.className = 'msg';
+  try {
+    const j = await api('?netlag=1');
+    const fmt = ms => ms < 0 ? '<span class="err">超时</span>' : '<b class="' + msClass(ms) + '">' + ms + 'ms</b>';
+    const rows = (j.items || []).map(i => i.name + ' ' + fmt(i.ms)).join('　｜　');
+    el.innerHTML = '平均 ' + fmt(j.avg) + '<br>' + rows;
     el.className = 'msg ok';
   } catch (e) { el.textContent = '失败：' + e; el.className = 'msg err'; }
 };
