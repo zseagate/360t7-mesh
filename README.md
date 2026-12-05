@@ -4,9 +4,9 @@
 > `192.168.9.0/24`（客厅 `.1` 主路由 PPPoE，卧室 `.2` 哑 AP）。**新固件已原生修复
 > `frequency=5745.0` 浮点坑**（`mac80211.sh` 1065 行 `print int($2)`），mesh 免打补丁；
 > 5G 恢复 **ch149/HE80**（手机近处实测 827.76Mbps）；光猫已换新改桥接，路由器 PPPoE 拨号成功。
-> §1-§7 已按当前方案更新，可直接照做。早期方案用 5G radio 做 mesh 回程（mesh 与客户端 AP
-> 共用 5G 电台），实测把 iPhone SE2 压到 1SS/~260Mbps——**当前方案回程走 2.4G(radio0)
-> 802.11s mesh，5G(radio1) 两台都纯给客户端**（ch149/HE80/29dBm 无 mesh）。
+> §1-§7 已按当前方案更新，可直接照做。**当前方案回程走 5G(radio1)
+> 802.11s mesh**（ch149/HE80，mesh+AP 共用电台但新固件不压单流），2.4G(radio0) 两台纯给客户端。
+> 2026-11-13 曾把回程从 5G 挪到 2.4G（旧固件压单流），2026-12-05 新固件后改回 5G（回程 1200.9Mbps 双流）。
 
 > 实战记录：用两台 360 T7 路由器（MediaTek Filogic MT7981，OpenWrt 24.10 / bleachwrt mini），
 > 通过 **802.11s mesh 无线回程**打通客厅与卧室，全屋同一副 SSID，手机拿在手里无缝漫游。
@@ -27,6 +27,7 @@
 
 | 日期 | 内容 |
 |---|---|
+| 2026-12-05 | **mesh 回程 2.4G→5G**：双机新固件（24.10.5/内核 6.18.65）不再压单流，mesh 从 radio0(2.4G) 改回 radio1(5G ch149/HE80)；回程 -45dBm/1200.9Mbps 双流（metric 7），远超旧 2.4G ~110Mbps 上限；radio0 改纯 AP；roam-steer.neighbors 已更新 5G NR |
 | 2026-12-04 | **网段迁移 10→9 + 双机刷新固件**：两台统一 `192.168.9.x`（客厅 PPPoE 主路由 / 卧室哑 AP）；新固件浮点坑原生修复（免打补丁）；**mesh 接口必须 `network='lan'` 才进 br-lan**（缺该字段 plink ESTAB 但 L2 不通）；5G HE40→**HE80** 恢复（手机实测 827.76Mbps）；光猫换新改桥接，PPPoE 拨号成功；DoH 改 doh.pub 优先 + `ipv6:false` 防污染 AAAA；USB WiFi 网卡抢路由坑（Mac"代理没生效"元凶） |
 | 2026-12-03 | **README 同步至当前方案**：§1-§7 全面更新为 2.4G mesh + 双 5G AP 拓扑；代理章节补连接管理/分流验证/节点详情/全局模式/日志/国内旁路/备份删除/规则刷新；顶部警告块修正（不再标旧方案）；SSID 占位/功率值/固件版本对齐实际部署 |
 | 2026-12-03 | **mihomo 管理页 P2-P4**：连接管理（实时连接列表+关闭）、分流验证（域名经代理/直连对比）、节点详情（点节点名展开类型/服务器/端口/传输/加密）、日志查看器（30 条 mihomo 日志着色）、地区管理（页面增删分组）、TUN/GeoIP 信息展示、全局模式切换（rule/global）、订阅节点数统计 |
@@ -64,7 +65,7 @@
 
 ## 0. TL;DR（一句话版）
 
-用 **2.4G(radio0) 建 802.11s mesh 无线回程**，5G(radio1) 两台都纯给客户端（ch149/HE80/29dBm）；
+用 **5G(radio1) 建 802.11s mesh 无线回程**（ch149/HE80，mesh+AP 共用电台但新固件不压单流），2.4G(radio0) 两台都纯给客户端（ch1/HE20）；
 客厅作为主路由（DHCP + PPPoE），卧室做成**哑 AP**（关 DHCP/DNS、LAN 改同网段 IP）；
 两台 5G 同信道同 SSID，经 mesh 桥接后自动漫游；
 部署 **roam-steer v3**（纯建议式 11v 引导，不断线）处理边界弱信号客户端。
@@ -75,7 +76,7 @@
 
 ---
 
-## 1. 拓扑（2026-11-13 重构后当前生效）
+## 1. 拓扑（2026-12-05 改回 5G mesh，当前生效）
 
 ```
         客户端 (手机/电脑)                        客户端 (手机/笔记本)
@@ -86,19 +87,19 @@
  │  (主路由 PPPoE, DHCP 开)   │                      │  (哑 AP, DHCP/DNS 关)     │
  │                          │                      │                          │
  │ radio0(2.4G ch1/HE20):   │                      │ radio0(2.4G ch1/HE20):   │
- │   wlan0 = mesh point  ◄═════════════════════════►│   wlan0 = mesh point     │
  │   wlan0-1 = AP greenzx_2.4G                     │   wlan0-1 = AP greenzx_2.4G
  │ radio1(5G ch149/HE80):   │                      │ radio1(5G ch149/HE80):   │
- │   wlan1 = AP greenzx_5G  │                      │   wlan1 = AP greenzx_5G  │
- └──────────────────────────┘   2.4G 802.11s mesh   └──────────────────────────┘
-                                (greenzx-mesh, ch1/HE20)
+ │   wlan1 = mesh point ◄═════════════════════════►│   wlan1 = mesh point     │
+ │   wlan1-1 = AP greenzx_5G                       │   wlan1-1 = AP greenzx_5G
+ └──────────────────────────┘   5G 802.11s mesh   └──────────────────────────┘
+                                (greenzx-mesh, ch149/HE80)
 ```
 
-- **回程走 2.4G(radio0) 802.11s mesh**，5G(radio1) 两台都纯给客户端（无 mesh 占用）；
+- **回程走 5G(radio1) 802.11s mesh**（mesh+AP 共用电台，新固件不压单流），2.4G(radio0) 两台纯给客户端；
 - 两台 5G 同信道（ch149/HE80/29dBm）→ 客户端在客厅/卧室间自动漫游；
 - **两台之间只有 mesh 无线这一条路径**，没有网线直连；
 - `br-lan` **STP 未开**（详见 §6 环路风险）；
-- 回程物理上限 ~105-113Mbps（2.4G 隔墙 -85dBm），这是物理限制不是配置问题；
+- 回程物理上限：5G mesh **-45dBm / 1200.9Mbps 双流**（metric 7），不再是瓶颈；
 - 5G 客户端链路：客厅近处 iPhone **895.68Mbps**（2SS HE80），卧室 **-53dBm / 1200.9Mbps**；
 - ⚠️ **mesh 接口必须 `network='lan'` 才会进 br-lan**——缺该字段时 plink ESTAB 但 L2 不通（ping 100% 丢）。
 
@@ -109,9 +110,9 @@
 | 项 | 客厅（主） | 卧室（哑 AP） | 备注 |
 |---|---|---|---|
 | LAN IP | **192.168.9.1** | **192.168.9.2** | 卧室默认 192.168.1.1 必须改 |
-| 2.4G 信道 / 带宽 | **ch1 / HE20** | **ch1 / HE20** | mesh 绑 2.4G，两台同频 |
-| 2.4G 发射功率 | **27 dBm** | **27 dBm** | 2.4G 回程需要功率 |
-| 5G 信道 / 带宽 | **ch149 / HE80 + noscan=1** | **ch149 / HE80 + noscan=1** | 两台纯 AP（无 mesh），同信道自动漫游 |
+| 2.4G 信道 / 带宽 | **ch1 / HE20** | **ch1 / HE20** | 纯 AP（无 mesh），两台同频 |
+| 2.4G 发射功率 | **27 dBm** | **27 dBm** | 客户端覆盖 |
+| 5G 信道 / 带宽 | **ch149 / HE80 + noscan=1** | **ch149 / HE80 + noscan=1** | mesh+AP 共存，同信道自动漫游 |
 | 5G 发射功率 | **29 dBm** | **29 dBm** | 两台对齐，边界不吸人 |
 | SSID（2.4G） | `greenzx_2.4G` | 同名同密码 | |
 | SSID（5G） | `greenzx_5G` | 同名同密码 | |
@@ -119,14 +120,14 @@
 | 802.11r | `ieee80211r=1, mobility_domain=4f57, ft_over_ds=1, ft_psk_generate_local=1` | **同，一字不差** | |
 | 802.11k | `ieee80211k=1` | 同 | |
 | 802.11v | `bss_transition=1, wnm_sleep_mode=1` | 同 | ⚠️ 注意键名不是 `ieee80211v`，见坑2 |
-| mesh | `mode=mesh, mesh_id=greenzx-mesh, network=lan, mesh_fwding=1, noscan=1` | 同 | **绑 radio0（2.4G）** |
-| mesh encryption | `none`（开放 mesh） | 同 | 2.4G mesh 不加密 |
+| mesh | `mode=mesh, mesh_id=greenzx-mesh, network=lan, mesh_fwding=1, noscan=1` | 同 | **绑 radio1（5G）** |
+| mesh encryption | `none`（开放 mesh） | 同 | 5G mesh 不加密 |
 | DHCP | 开（唯一 DHCP） | **关**：`dhcp.lan.ignore=1`，并 `disable` dnsmasq/odhcpd | |
 | roam-steer | `/usr/sbin/roam-steer` + init（30s 循环） | 同（各自管各自 BSS） | v3 纯建议式 11v |
 | 其他 | hostname `360t7` | — | |
 
 > ⚠️ 同 SSID 必须保证 **密码、加密方式、mobility_domain、802.11r/k/v 全部一致**，任何一个不一致都会导致漫游握手失败。
-> ⚠️ mesh 绑 **radio0（2.4G）**，不是 radio1（5G）——这是 2026-11-13 重构的核心变更。
+> ⚠️ mesh 绑 **radio1（5G）**，不是 radio0（2.4G）——2026-12-05 改回 5G mesh（新固件不压单流，回程 1200.9Mbps 双流）。
 
 ---
 

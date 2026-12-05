@@ -12,7 +12,7 @@
 | 卧室（哑 AP） | `192.168.9.2` | `bleachwrt mini 24.10.5`（同版本，用户手动刷） | — |
 
 - LAN 侧客户端通常在 `192.168.9.0/24`；本机（Mac mini）平时 `192.168.9.191`。
-- 两台均用 2.4G `802.11s` mesh（`greenzx-mesh`，ch1/HE20）做**无线回程**，5G（ch149/HE80/29dBm）**两台都只给客户端**（详见「无线回程：2.4G mesh + 双 5G AP」）。
+- 两台均用 5G `802.11s` mesh（`greenzx-mesh`，ch149/HE80）做**无线回程**，2.4G（ch1/HE20）**两台都只给客户端**（详见「无线回程：5G mesh + 双频 AP」）。
 - **注意**：本机 Mac 的 `enp1s0f0`（有线）直接接**卧室 lan3**，可静态 IP `192.168.9.250` 直达卧室；`wlp2s0`（WiFi）可连客厅/卧室 5G。两台经 mesh 桥接后从任一 AP 都能管理另一台。
 - 管理本机时若 Mac WiFi 被其他网（如 `TopSpeed-5G-4451`）抢走，优先走 `enp1s0f0`→卧室→mesh→客厅 这条有线路径。
 
@@ -143,25 +143,25 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 
 ---
 
-## 无线回程：2.4G mesh + 双 5G AP（2026-11-13 重构，当前生效）
+## 无线回程：5G mesh + 双频 AP（2026-12-05 改回 5G，当前生效）
 
-**背景**：2026-11 客厅换了台**老固件 360T7（20260828）**，iPhone SE2 近处直连能到 **895.68Mbps**（2SS HE80）。上一代方案的 5G mesh 是拖慢 iPhone 的元凶（mesh 与客户端 AP 共用 5G 电台/信道，把 iPhone 压到 1SS/~260Mbps）。用户要求**无线-only**提速卧室（有线回程不方便），于是把回程**从 5G 挪到 2.4G**。
+**背景**：2026-11-13 曾把回程从 5G 挪到 2.4G（旧固件 5G mesh+AP 共用电台把 iPhone 压到 1SS/~260Mbps）。2026-12-04 双机刷新固件（bleachwrt mini 24.10.5 / 内核 6.18.65）后，新固件 mac80211 处理 5G 同电台 mesh+AP 不再压单流，iPhone 在 5G AP 仍 1200.9Mbps 双流——于是**回程从 2.4G 改回 5G**，回程吞吐从 ~110Mbps 提升到 1200.9Mbps。
 
 ### 拓扑（当前生效）
 
 ```
 客厅 192.168.9.1                     卧室 192.168.9.2
 ├─ radio0(2.4G ch1/HE20):            ├─ radio0(2.4G ch1/HE20):
-│   ├─ wlan0   = mesh point           │   ├─ wlan0   = mesh point
 │   └─ wlan0-1 = AP greenzx_2.4G      │   └─ wlan0-1 = AP greenzx_2.4G
 ├─ radio1(5G ch149/HE80/29dBm):       ├─ radio1(5G ch149/HE80/29dBm):
-│   └─ wlan1   = AP greenzx_5G        │   └─ wlan1   = AP greenzx_5G
+│   ├─ wlan1   = mesh point            │   ├─ wlan1   = mesh point
+│   └─ wlan1-1 = AP greenzx_5G         │   └─ wlan1-1 = AP greenzx_5G
 └─ br-lan 192.168.9.1, dnsmasq 开     └─ br-lan 192.168.9.2, dnsmasq 关
-        ▲  ←── 2.4G 802.11s mesh（greenzx-mesh, ch1/HE20）──→  ▲
+        ▲  ←── 5G 802.11s mesh（greenzx-mesh, ch149/HE80）──→  ▲
 ```
 
-- **两台 5G 都是纯 AP（ch149/HE80/29dBm/US），无 mesh 占用** → 客厅 iPhone 895 保留，卧室有自己 5G AP；
-- 回程走 **2.4G 802.11s mesh**（`mesh_id=greenzx-mesh`，ch1/HE20，`encryption=none`，`mesh_fwding=1`，`noscan=1`）；
+- **回程走 5G 802.11s mesh**（`mesh_id=greenzx-mesh`，ch149/HE80，`encryption=none`，`mesh_fwding=1`，`noscan=1`）；
+- radio0(2.4G) 两台都纯 AP（无 mesh）；radio1(5G) 上 mesh(wlan1) + AP(wlan1-1) 共存；
 - 5G 两台同信道（ch149/HE80）→ 客户端在客厅/卧室间**自动漫游**（同 SSID、同信道、经 mesh 桥接）；
 - 11v（`bss_transition=1`）+ roam-steer v3 兜底引导弱信号客户端。
 
@@ -172,13 +172,13 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 | 卧室信号 | -81dBm | **-53dBm** |
 | 协商 | MCS2-3（tx216/rx144） | **1200.9Mbps（HE-MCS11 2SS）** |
 | 重传 | **8967** | **28** |
-| 卧室互联网 | ~50-100 不稳定 | **~105-113 稳定** |
+| 卧室互联网 | ~50-100 不稳定 | **~481+ 稳定**（5G mesh 回程 1200.9Mbps，不再卡 110） |
 | 客厅近处 | 895Mbps | **895Mbps（5G 未动）** |
 
 ### 实施要点（都已在两台 commit 持久化）
 
-- **mac80211.sh frequency 浮点补丁**：`/lib/netifd/wireless/mac80211.sh` 第 1065 行 `print $2` → `print int($2)`（2.4G 的 `2412.0`/`2437.0` 浮点坑，**sysupgrade 会抹掉，升级后重打**；备份 `mac80211.sh.bak-freq`）。**新换的老固件机必须补**，否则 2.4G mesh 起不来。
-- mesh 接口名不写死：`iw dev <if> info` 判 `type: mesh point`（本固件建出 `wlan0`=mesh、`wlan0-1`=AP）。
+- **mac80211.sh frequency 浮点补丁**：`/lib/netifd/wireless/mac80211.sh` 第 1065 行 `print $2` → `print int($2)`（5G 的 `5745.0` 浮点坑，**sysupgrade 会抹掉，升级后重打**；备份 `mac80211.sh.bak-freq`）。**2026-12 固件 24.10.5 已原生修复**，新机免打补丁；旧固件机仍需补。
+- mesh 接口名不写死：`iw dev <if> info` 判 `type: mesh point`（本固件建出 `wlan1`=mesh、`wlan1-1`=AP，5G 同电台）。
 - **邻居 NR 必须重新生成**（改带宽/信道后）：5G 现在是 ch149/HE80，`/etc/roam-steer.neighbors` 内容要取**对端** 5G AP 的 `ubus call hostapd.wlan1 rrm_nr_get_own` 第三个字段（ch149/HE80 对应 `...00008095...`）。
 - 11v 正确键是 `bss_transition`（不是 `ieee80211v`）；`default_radio1.bss_transition=1`。
 - 客厅已部署 `/usr/sbin/roam-steer`（仓库 `scripts/roam-steer.sh`）+ `/etc/init.d/roam-steer`（enable，30s 循环）+ `/etc/roam-steer.neighbors`；卧室沿用旧部署（邻居已更新）。
@@ -186,16 +186,15 @@ ch36 时还干净，后被邻居占满——"以前好好的突然丢包"根因�
 
 ### 已知物理上限（必须知道）
 
-- **卧室互联网被 2.4G mesh 回程卡在 ~105-113Mbps**（回程信号 -85dBm，2.4G 隔墙就是这水平）。**稳定**但到不了 481/895。
-- 这不是配置问题，是物理：无线回程只能在 2.4G（保住客厅 5G 的前提下），2.4G 上限就 ~110。想卧室上 481 只能**电力线（插插座，不用拉线）**或有线。
-- 2.4G mesh 在 -85dBm 下**不要试 HE40**（会降 SNR，大概率更差）。
-- iPhone 的 WiFi 链路本身已完美（1200Mbps、-53dBm、28 重传），瓶颈只剩回程。
+- **5G mesh 回程信号 -45dBm、1200.9Mbps 双流**（metric 7）——回程不再是瓶颈，卧室互联网可跑满线路 ~481Mbps（代理开）/ ~684Mbps（代理关多流）。
+- 旧 2.4G mesh 回程上限 ~105-113Mbps（-85dBm）已解除；2.4G 现在纯给客户端，上限 ~50Mbps（HE20 单流）。
+- iPhone 的 WiFi 链路本身已完美（1200Mbps、-53dBm、28 重传），回程也健康，瓶颈只剩机场出口（境外）。
 
 ---
 
-## Mesh + 漫游（2026-10-27 已配置完成）**【已废弃：2026-11-13 改为 2.4G mesh 回程，见上节】**
+## Mesh + 漫游（2026-10-27 已配置完成）**【已废弃：2026-12-05 改为 5G mesh 回程，见上节】**
 
-> ⚠️ 本节描述的是旧方案（5G 802.11s mesh ch149 + 双 AP 漫游）。该方案已被 2026-11-13 的「无线回程：2.4G mesh + 双 5G AP」取代——旧方案把 mesh 和客户端 AP 共用 5G 电台，是 iPhone 只有 ~260Mbps 的元凶。以下内容仅存档，**不要再照此配置**。
+> ⚠️ 本节描述的是旧方案（5G 802.11s mesh ch149 + 双 AP 漫游）。该方案先被 2026-11-13 的「2.4G mesh」取代，后又被 2026-12-05 的「5G mesh」改回——新固件不再压单流，5G mesh 回程吞吐远超 2.4G。以下内容仅存档，**不要再照此配置**。
 
 拓扑：客厅 360T7 = `192.168.9.1`（主路由，PPPoE），卧室 360T7 = `192.168.9.2`（哑 AP）。
 两台通过 **802.11s mesh 回程**（`mesh_id=greenzx-mesh`，绑 5G ch149/HE40）打通同一二层。
