@@ -56,6 +56,8 @@ dnsmasq ──上游──► mihomo DNS 127.0.0.1:1053（redir-host）
 | `luci/controller/mihomo_ui.lua` | `/usr/lib/lua/luci/controller/` | 把管理页挂进 LuCI 菜单：服务 → 代理管理 |
 | `luci/view/mihomo_ui.htm` | `/usr/lib/lua/luci/view/` | LuCI 内嵌 iframe 视图 |
 | `install.sh` | （本地执行） | 一键部署以上全部内容 |
+| `wan-watchdog.sh` | `/usr/bin/wan-watchdog.sh` | WAN 断网自愈（cron 每分钟）+ syslog 快照到 overlay |
+| `apply-ui-patch.sh` | `/usr/sbin/apply-ui-patch.sh` | 修补 metacubexd 面板 JS：`?secret=` 直连 + Core 版本号修复 |
 
 ---
 
@@ -93,7 +95,7 @@ ssh root@192.168.9.1 'sh /tmp/proxy/install.sh'
 `install.sh` 会做这些事（可重复执行）：
 
 1. 检查内核 / `/dev/net/tun` / overlay 余量；
-2. 安装脚本、页面、LuCI 菜单；
+2. 安装脚本、页面、LuCI 菜单、看门狗、UI 补丁脚本；
 3. 生成 secret（已存在则保留）；
 4. 生成初始配置（此时无订阅，全部直连）；
 5. `dnsmasq` 设 `noresolv=1` + `server=127.0.0.1#1053`（**注意是 `add_list`，见坑 2**）；
@@ -101,7 +103,7 @@ ssh root@192.168.9.1 'sh /tmp/proxy/install.sh'
 7. 写 `/etc/sysupgrade.conf` 保留清单；
 8. 启动服务；
 9. 首次拉取广告规则；
-10. 加两条 cron（4:00 备份、4:30 更新规则）。
+10. 加 cron（每月 1 号 4:00 备份、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗）。
 
 ---
 
@@ -266,7 +268,7 @@ tun:
 - 代价：国内连接不再经 mihomo，**国内域名的 adblock REJECT 不生效**（国内广告少，可接受）；
 - 生成逻辑在 `gen-config.sh`（`route-exclude-address` 从列表逐行输出），重启 mihomo 生效。
 
-**定期更新列表**（`chinaip-update.sh`，cron 每周一 05:00）：
+**定期更新列表**（`chinaip-update.sh`，cron 每周一 04:50）：
 
 ```sh
 chinaip-update             # 下载→校验(≥5000条)→落盘→重生成 config→重启 mihomo
@@ -319,7 +321,7 @@ echo 0 > /etc/mihomo/adblock.enabled   # 关闭拦截
 
 ## 8. 备份与持久化
 
-`mihomo-backup` 默认只备份“配置类”内容（约 0.9MB）：
+`mihomo-backup` 默认只备份"配置类"内容（约 0.9MB）：
 
 ```sh
 mihomo-backup              # 备份到 /root/mihomo-backup-YYYYmmdd-HHMMSS.tgz
@@ -332,7 +334,49 @@ mihomo-backup list|restore|clean
 - 恢复前会自动把现场另存为 `pre-restore-*.tgz`；
 - 所有关键文件已写入 `/etc/sysupgrade.conf`，**升级固件不会丢**。
 
+定时备份：**每月 1 号 4:00**（overlay 空间紧张，不再每天备份）：
+
+```sh
+0 4 1 * * /usr/sbin/mihomo-backup >/dev/null 2>&1
+```
+
 真正的异地备份仍需拉到电脑：`scp root@<IP>:/root/mihomo-backup-*.tgz ./`
+
+---
+
+## 8b. WAN 看门狗（wan-watchdog）
+
+cron 每分钟检测默认路由，断网自动 `ifup wan` 自愈；每 5 分钟把 syslog 快照到 overlay
+（断电后仍在，用于事后排查）：
+
+```sh
+* * * * * /usr/bin/wan-watchdog.sh
+```
+
+- 日志：`/overlay/wan-watch.log`（保留最近 400 行）、`/overlay/syslog-snap.log`（3000 行）；
+- 检测内容：WAN IP / 默认路由 / 负载 / overlay 余量 / mihomo 与 udhcpc 进程；
+- 状态标记：`WAN_DOWN->heal` → `healed` / `heal_failed` / `ok`。
+
+---
+
+## 8c. 面板 UI 补丁（apply-ui-patch）
+
+metacubexd v1.278.1 的 `wRaCi-60.js` 在**没有配置 endpoint** 时有两个 bug：
+
+1. API 请求走相对路径 `/ui/version`（404），左下角 **Core 版本号丢失**；
+2. 路由守卫把 `?secret=` 链接重定向到 `/`，无法直连。
+
+`apply-ui-patch.sh` 打两个补丁：
+
+```sh
+/usr/sbin/apply-ui-patch.sh          # 自动查找 _nuxt 下的 JS 并修补
+```
+
+- 补丁 1：路由守卫放行 `?secret=` 链接（`URLSearchParams` 读 secret）；
+- 补丁 2：API 工厂无 endpoint 时用 `location.origin` 作 base + 从 URL 读 secret 作 Bearer。
+
+⚠️ **metacubexd 升级后 UI 会重新解压，补丁会被覆盖**——升级后必须重跑
+`apply-ui-patch.sh`（install.sh 已把它纳入 sysupgrade 保留清单）。
 
 ---
 
