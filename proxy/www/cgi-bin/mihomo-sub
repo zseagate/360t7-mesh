@@ -761,7 +761,7 @@ while IFS='|' read -r n u e; do
 		ts=$(date -r "$PF" +%s 2>/dev/null)
 		[ -n "$ts" ] && { upd=$(date -d "@$ts" '+%m-%d %H:%M' 2>/dev/null); nxt=$(date -d "@$((ts+3600))" '+%m-%d %H:%M' 2>/dev/null); }
 	fi
-	rem=""; exp=""; expd=""; used_s=""; tot_s=""; pct=""
+	rem=""; exp=""; expd=""; used_s=""; tot_s=""; pct=""; dl_s=""; up_s=""
 	ui=$(fetch_userinfo "$u" "$n")
 	if [ -n "$ui" ]; then
 		up=$(printf '%s' "$ui" | sed -n 's/.*upload=\([0-9]*\).*/\1/p')
@@ -772,6 +772,7 @@ while IFS='|' read -r n u e; do
 			usedb=$(( ${up:-0} + ${dl:-0} )); remain=$(( tot - usedb )); [ "$remain" -lt 0 ] && remain=0
 			used_s=$(fmt_bytes "$usedb"); tot_s=$(fmt_bytes "$tot"); rem=$(fmt_bytes "$remain")
 			pct=$(( usedb * 100 / tot ))
+			dl_s=$(fmt_bytes "${dl:-0}"); up_s=$(fmt_bytes "${up:-0}")
 		fi
 		if [ -n "$ex" ] && [ "$ex" -gt 0 ] 2>/dev/null; then
 			exp=$(date -d "@$ex" '+%Y-%m-%d' 2>/dev/null)
@@ -781,9 +782,10 @@ while IFS='|' read -r n u e; do
 	fi
 	[ "$first" -eq 0 ] && printf ','
 	first=0
-	printf '{"name":"%s","url":"%s","enabled":%s,"updated":"%s","next":"%s","used":"%s","total":"%s","remain":"%s","usedpct":"%s","expire":"%s","expiredays":"%s"}' \
+	printf '{"name":"%s","url":"%s","enabled":%s,"updated":"%s","next":"%s","used":"%s","total":"%s","remain":"%s","usedpct":"%s","down":"%s","up":"%s","expire":"%s","expiredays":"%s"}' \
 		"$(json_escape "$n")" "$(json_escape "$u")" "$e" "$(json_escape "$upd")" "$(json_escape "$nxt")" \
 		"$(json_escape "$used_s")" "$(json_escape "$tot_s")" "$(json_escape "$rem")" "$(json_escape "$pct")" \
+		"$(json_escape "$dl_s")" "$(json_escape "$up_s")" \
 		"$(json_escape "$exp")" "$(json_escape "$expd")"
 done < "$SUBS"
 printf ']\n'

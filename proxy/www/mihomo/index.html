@@ -40,6 +40,9 @@
   .row .det { font-size: 12px; color: #666; margin-top: 3px; }
   .row .det b { color: #2e9d4f; }
   .row .det .dim { color: #999; }
+  .row .det-line + .det-line { margin-top: 2px; }
+  .row .det .bar { height: 4px; max-width: 340px; background: #eef0f2; border-radius: 2px; margin-top: 5px; overflow: hidden; }
+  .row .det .bar > i { display: block; height: 100%; background: #2e9d4f; transition: width .3s; }
   .acts { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
   .empty { color: #999; font-size: 14px; padding: 8px 0; }
   .hint { font-size: 12px; color: #999; margin-top: 6px; }
@@ -580,19 +583,48 @@ async function loadList() {
       meta.append(nm, ur);
 
       const det = document.createElement('div'); det.className = 'det';
-      const parts = [];
-      if (it.updated) parts.push('更新 ' + it.updated);
-      if (it.next) parts.push('下次 ' + it.next);
-      if (it.used) {
-        let t = '已用 ' + it.used + (it.total ? ' / ' + it.total : '');
-        if (it.usedpct !== '' && it.usedpct !== undefined && it.usedpct !== null) t += '（' + it.usedpct + '%）';
-        parts.push(t);
+      const hasQuota = !!it.used || !!it.expire;
+
+      // 第一行：更新 / 下次 / 节点数
+      const p1 = [];
+      if (it.updated) p1.push('更新 ' + it.updated);
+      if (it.next) p1.push('下次 ' + it.next);
+      if (subNodeStats[it.name] !== undefined) p1.push('节点 ' + subNodeStats[it.name]);
+      if (p1.length) {
+        const l1 = document.createElement('div'); l1.className = 'det-line';
+        l1.innerHTML = p1.join(' ｜ ');
+        det.appendChild(l1);
       }
-      if (it.remain) parts.push('剩余 <b>' + it.remain + '</b>');
-      if (it.expire) parts.push('到期 ' + it.expire + (it.expiredays !== '' && it.expiredays !== undefined ? '（' + it.expiredays + ' 天）' : ''));
-      if (subNodeStats[it.name] !== undefined) parts.push('节点 <b>' + subNodeStats[it.name] + '</b>');
-      if (!it.used && !it.expire && it.enabled) parts.push('<span class="dim">机场未上报流量信息</span>');
-      if (parts.length) { det.innerHTML = parts.join(' ｜ '); meta.append(det); }
+
+      if (hasQuota) {
+        // 第二行：已用/总量 ｜ 占比 ｜ 剩余 ｜ 到期（还剩 N 天）
+        const seg = [];
+        if (it.used) seg.push('已用/总量 <b>' + it.used + (it.total ? ' / ' + it.total : '') + '</b>');
+        if (it.usedpct !== '' && it.usedpct !== undefined && it.usedpct !== null) seg.push('占比 <b>' + it.usedpct + '%</b>');
+        if (it.remain) seg.push('剩余 <b>' + it.remain + '</b>');
+        if (it.expire) seg.push('到期 ' + it.expire + (it.expiredays !== '' && it.expiredays !== undefined ? '（还剩 ' + it.expiredays + ' 天）' : ''));
+        const l2 = document.createElement('div'); l2.className = 'det-line';
+        l2.innerHTML = seg.join(' ｜ ');
+        if (it.down || it.up) l2.title = '下载 ' + (it.down || '-') + ' ｜ 上传 ' + (it.up || '-');
+        det.appendChild(l2);
+
+        // 用量进度条：<70% 绿、<90% 橙、>=90% 红
+        if (it.usedpct !== '' && it.usedpct !== undefined && it.usedpct !== null) {
+          const pct = Math.max(0, Math.min(100, parseInt(it.usedpct, 10) || 0));
+          const bar = document.createElement('div'); bar.className = 'bar';
+          const fill = document.createElement('i');
+          fill.style.width = pct + '%';
+          if (pct >= 90) fill.style.background = '#d9333f';
+          else if (pct >= 70) fill.style.background = '#e08a1e';
+          bar.appendChild(fill);
+          det.appendChild(bar);
+        }
+      } else if (it.enabled) {
+        const hl = document.createElement('div'); hl.className = 'det-line dim';
+        hl.textContent = '机场未上报流量信息';
+        det.appendChild(hl);
+      }
+      if (det.childNodes.length) meta.append(det);
 
       const acts = document.createElement('div'); acts.className = 'acts';
       const u = document.createElement('button');
