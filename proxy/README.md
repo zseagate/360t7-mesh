@@ -103,7 +103,7 @@ ssh root@192.168.9.1 'sh /tmp/proxy/install.sh'
 7. 写 `/etc/sysupgrade.conf` 保留清单；
 8. 启动服务；
 9. 首次拉取广告规则；
-10. 加 cron（每月 1 号 4:00 备份、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗）。
+10. 加 cron（每天 4:00 备份、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗）。
 
 ---
 
@@ -341,10 +341,12 @@ mihomo-backup list|restore|clean
 - 管理页「备份」卡片支持 **下载 / 恢复 / 删除**（`GET ?backup_download=`、`POST action=backup_restore`）；
 - 所有关键文件已写入 `/etc/sysupgrade.conf`，**升级固件不会丢**。
 
-定时备份：**每月 1 号 4:00**（overlay 空间紧张，不再每天备份）：
+定时备份：**每天 4:00**。备份脚本内置内容去重（配置未变直接跳过，不写 flash），
+所以日常成本为零；规则/配置真变了才会新增一份。早先曾因「provider 缓存每小时重写导致
+天天新备份」把 cron 改成每月，排除 `providers/` 后已恢复每天（见上）：
 
 ```sh
-0 4 1 * * /usr/sbin/mihomo-backup >/dev/null 2>&1
+0 4 * * * /usr/sbin/mihomo-backup >/dev/null 2>&1
 ```
 
 真正的异地备份仍需拉到电脑：`scp root@<IP>:/root/mihomo-backup-*.tgz ./`

@@ -111,12 +111,12 @@ run /usr/sbin/adblock-update || echo "  [warn] 广告规则更新失败，保留
 
 say "10. 定时任务"
 if [ "$DRY" -eq 0 ]; then
-	grep -q 'mihomo-backup'   /etc/crontabs/root 2>/dev/null || echo "0 4 1 * * /usr/sbin/mihomo-backup >/dev/null 2>&1" >> /etc/crontabs/root
+	grep -q 'mihomo-backup'   /etc/crontabs/root 2>/dev/null || echo "0 4 * * * /usr/sbin/mihomo-backup >/dev/null 2>&1" >> /etc/crontabs/root
 	grep -q 'adblock-update'  /etc/crontabs/root 2>/dev/null || echo "30 4 * * * /usr/sbin/adblock-update >/dev/null 2>&1" >> /etc/crontabs/root
 	grep -q 'chinaip-update'  /etc/crontabs/root 2>/dev/null || echo "50 4 * * 1 /usr/sbin/chinaip-update >/dev/null 2>&1" >> /etc/crontabs/root
 	grep -q 'wan-watchdog'    /etc/crontabs/root 2>/dev/null || echo "* * * * * /usr/bin/wan-watchdog.sh" >> /etc/crontabs/root
 	/etc/init.d/cron restart
-	echo "  已添加：每月 1 号 4:00 备份、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗"
+	echo "  已添加：每天 4:00 备份（内容去重）、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗"
 fi
 
 say "完成"
