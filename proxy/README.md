@@ -149,7 +149,9 @@ ssh root@192.168.9.1 'sh /tmp/proxy/install.sh'
 - **订阅 URL 原地编辑**：订阅列表每行「编辑」按钮，不再删了重加；
 - **测试端点可配置**：`/etc/mihomo/test.url` 两行（延迟测试 URL / 下载测速 URL base），
   页面可直接改——机场抽风时测试目标本身不通可换端点（默认 gstatic / cloudflare）；
-- **备份入口**：「立即备份」按钮调 `mihomo-backup`，下方列出最近 5 份备份及大小，每行可手动删除。
+- **备份入口**：「立即备份」按钮调 `mihomo-backup`，下方列出最近 5 份备份及大小；
+  每行可**下载**（`.tgz` 直接存到电脑）、**恢复**（后台执行，约 10-20 秒，代理与 DNS 短暂重启）
+  和删除。恢复前自动生成 `pre-restore` 撤销点，且不会把管理页 UI 回退成备份里的旧版本。
 
 ### 节点延迟 / 下载测速（网页管理页）
 
@@ -214,6 +216,8 @@ mihomo-switch toggle
 ```
 
 - 状态记在 `/etc/mihomo/disabled`，开机时 `/etc/init.d/mihomo` 会据此跳过启动；
+- 双机互斥：仅当存在 `/etc/mihomo/peer-check` 标记时才探测对端 `:9090`（单路由默认关闭，
+  `on` 不额外等 3 秒；将来恢复双机时两台各 `touch /etc/mihomo/peer-check` 即可）；
 - 关闭后全屋走直连、广告拦截同时失效（拦截规则在 mihomo 里）；
 - 管理页顶部「代理总开关」按钮就是调它，关闭时代理相关按钮自动置灰。
 
@@ -330,8 +334,11 @@ mihomo-backup --with-core  # 额外含内核（+20MB，空间紧张别用）
 mihomo-backup list|restore|clean
 ```
 
-- 保留最近 5 份，**内容一致自动跳过**（省 flash）；
-- 恢复前会自动把现场另存为 `pre-restore-*.tgz`；
+- 保留最近 5 份，**内容一致自动跳过**（省 flash）。备份**排除机场缓存 `providers/`**——
+  mihomo 每小时会重写该目录（即使订阅内容没变），不排除的话每天都会生成新备份、去重形同虚设；
+- 恢复前会自动把现场另存为 `pre-restore-*.tgz`；恢复会**保留当前管理页**（旧备份里的旧 UI 不会覆盖回去）；
+  现网恢复保留现有机场缓存，换新机恢复则 mihomo 启动后按 `subs.list` 自动重新下载（需要网络）；
+- 管理页「备份」卡片支持 **下载 / 恢复 / 删除**（`GET ?backup_download=`、`POST action=backup_restore`）；
 - 所有关键文件已写入 `/etc/sysupgrade.conf`，**升级固件不会丢**。
 
 定时备份：**每月 1 号 4:00**（overlay 空间紧张，不再每天备份）：

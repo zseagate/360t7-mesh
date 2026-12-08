@@ -28,7 +28,7 @@ write_excl() {
 	if [ "${1:-0}" -eq 1 ]; then
 		cat > "$EXCL_TMP" <<'EOF'
 etc/mihomo/cache.db
-etc/mihomo/providers/test.yaml
+etc/mihomo/providers
 EOF
 	else
 		cat > "$EXCL_TMP" <<'EOF'
@@ -36,6 +36,7 @@ etc/mihomo/ui
 etc/mihomo/GeoSite.dat
 etc/mihomo/cache.db
 etc/mihomo/geoip.metadb
+etc/mihomo/providers
 EOF
 	fi
 }
@@ -127,7 +128,15 @@ do_restore() {
 	/etc/init.d/mihomo stop 2>/dev/null
 
 	echo "== 解压覆盖 =="
-	tar xzf "$f" -C / || { echo "❌ 解压失败"; exit 1; }
+	# 保留当前管理页（旧备份里的 UI 可能没有下载/恢复功能，恢复配置时不应回退页面）
+	UI_KEEP=/tmp/.mihomo-ui.$$
+	mkdir -p "$UI_KEEP"
+	[ -f /www/cgi-bin/mihomo-sub ] && cp -f /www/cgi-bin/mihomo-sub "$UI_KEEP/" 2>/dev/null
+	for h in /www/mihomo/*.html; do [ -f "$h" ] && cp -f "$h" "$UI_KEEP/"; done
+	tar xzf "$f" -C / || { echo "❌ 解压失败"; rm -rf "$UI_KEEP"; exit 1; }
+	[ -f "$UI_KEEP/mihomo-sub" ] && cp -f "$UI_KEEP/mihomo-sub" /www/cgi-bin/mihomo-sub 2>/dev/null
+	for h in "$UI_KEEP"/*.html; do [ -f "$h" ] && cp -f "$h" /www/mihomo/ 2>/dev/null; done
+	rm -rf "$UI_KEEP"
 	chmod 755 /etc/init.d/mihomo /etc/mihomo/gen-config.sh 2>/dev/null
 	chmod 600 /etc/mihomo/.secret 2>/dev/null
 	chmod 755 /www/cgi-bin/mihomo-sub 2>/dev/null

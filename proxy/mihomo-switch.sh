@@ -31,12 +31,16 @@ dns_off() {
 
 is_running() { /etc/init.d/mihomo status 2>&1 | grep -q "^running"; }
 
-# 互斥：本机开启前，若对端 9090 有响应（对端代理开）则拒绝
+# 互斥：仅当存在 /etc/mihomo/peer-check 标记时才探测对端（单路由环境默认不探测，省 3 秒超时）
+# 2026-12-09 起卧室 AP 停用、只有客厅一台，双机互斥已无意义；将来恢复双机时
+# 在两台上 `touch /etc/mihomo/peer-check` 即可重新启用。
 peer_block() {
+	[ -f /etc/mihomo/peer-check ] || return 0
 	MYIP=$(uci get network.lan.ipaddr 2>/dev/null)
+	# 允许任意网段：x.x.x.1 <-> x.x.x.2 互为对端（2026-12 网段改到 192.168.9.x）
 	case "$MYIP" in
-		192.168.10.1) PEER=192.168.10.2 ;;
-		192.168.10.2) PEER=192.168.10.1 ;;
+		*.*.1) PEER="${MYIP%.1}.2" ;;
+		*.*.2) PEER="${MYIP%.2}.1" ;;
 		*) return 0 ;;   # 无法确定对端，不拦截
 	esac
 	code=$(curl -s -o /dev/null -w '%{http_code}' -m 3 "http://$PEER:9090/version" 2>/dev/null)

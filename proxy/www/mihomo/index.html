@@ -236,7 +236,8 @@
   </div>
   <div id="backup-list" style="margin-top:10px"></div>
   <div id="backup-msg" class="msg"></div>
-  <div class="hint">备份配置/订阅/密钥/规则（约 0.9MB），保留最近 5 份；内容一致自动跳过。</div>
+  <div class="hint">备份配置/订阅/密钥/规则（约 0.9MB），保留最近 5 份；内容一致自动跳过。<br>
+    可下载到本机保存（换固件/恢复出厂前建议下载）；「恢复」会覆盖当前配置并重启代理（约 10-20 秒）。</div>
 </div>
 
 <div class="card">
@@ -690,9 +691,16 @@ async function loadBackups() {
     if (!j.length) { el.innerHTML = '<div class="empty">还没有备份</div>'; return; }
     let h = '<table><tr><th>备份文件</th><th>大小</th><th></th></tr>';
     for (const b of j) {
+      const dl = '/cgi-bin/mihomo-sub?backup_download=' + encodeURIComponent(b.name);
       h += '<tr><td>' + b.name + '</td><td>' + (b.sizeKB >= 1024
         ? (b.sizeKB/1024).toFixed(1) + ' MB' : b.sizeKB + ' KB')
-        + '</td><td><button class="mini danger" onclick="delBackup(\'' + b.name + '\')">删除</button></td></tr>';
+        + '</td><td style="white-space:nowrap">'
+        + '<a class="mini ghost" style="display:inline-block;padding:4px 10px;font-size:13px;'
+        + 'border:1px solid #2b6cff;border-radius:6px;color:#2b6cff;text-decoration:none;margin-right:6px" '
+        + 'href="' + dl + '" download>下载</a>'
+        + '<button class="mini warn" onclick="restoreBackup(\'' + b.name + '\')">恢复</button> '
+        + '<button class="mini danger" onclick="delBackup(\'' + b.name + '\')">删除</button>'
+        + '</td></tr>';
     }
     el.innerHTML = h + '</table>';
   } catch (e) { $('backup-list').innerHTML = '<div class="empty">读取失败</div>'; }
@@ -702,6 +710,14 @@ window.delBackup = async function(name) {
   const j = await api(null, 'action=backup_del&name=' + encodeURIComponent(name));
   if (j.ok) loadBackups();
   else alert(j.msg || '删除失败');
+};
+window.restoreBackup = async function(name) {
+  if (!confirm('从「' + name + '」恢复？\n\n将用该备份覆盖当前配置/订阅/密钥，并重启代理；\n期间全屋断网 + DNS 约 10-20 秒。')) return;
+  const el = $('backup-msg');
+  el.textContent = '正在恢复…'; el.className = 'msg';
+  const j = await api(null, 'action=backup_restore&name=' + encodeURIComponent(name));
+  el.textContent = j.msg; el.className = 'msg ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) setTimeout(() => location.reload(), 22000);
 };
 $('backup-now').onclick = async () => {
   const el = $('backup-msg');

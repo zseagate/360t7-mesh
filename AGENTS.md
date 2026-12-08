@@ -770,3 +770,36 @@ mihomo-backup clean           # 只做轮转清理
 - 修改配置用 `uci set` + `uci commit`，否则重启后丢失；临时验证命令可放 `/tmp`。
 - 不要为了修 `uhttpd` 去 `opkg install` 引擎或改防火墙；先按上面的已知故障核对。
 - 诊断时临时启动的前台进程（如测试用 `uhttpd -f -p 8080`）用完要 `kill`，避免残留监听端口。
+
+## 备份下载/恢复 + 互斥默认关闭（2026-12-09，当前生效，取代上文「双机代理重建 + 互斥」）
+
+> 卧室 AP 已停用，只剩客厅一台；下面这些是单机形态的最新约定。
+
+### 管理页备份：下载 / 恢复 / 删除
+
+- **下载**：`GET /cgi-bin/mihomo-sub?backup_download=<文件名>`，gzip 二进制直出
+  （`Content-Disposition: attachment`）。⚠️ 必须在 CGI 输出 JSON 头**之前**处理；文件名
+  `basename` + 白名单 `mihomo-backup-*.tgz`（穿越 400 / 不存在 404）。
+- **恢复**：`POST action=backup_restore&name=`，`nohup` 后台跑 `mihomo-backup restore`，
+  约 10-20 秒；恢复后按 `/etc/mihomo/disabled` 对齐 DNS 链（`mihomo-switch on/off`）。
+- **恢复保留当前管理页**：`do_restore` 解压前把 `/www/cgi-bin/mihomo-sub` 与
+  `/www/mihomo/*.html` 存到 /tmp、解压后写回，旧备份的旧 UI 不会覆盖新功能。
+- **并发锁**：`ps w | grep "[u]sr/sbin/mihomo-backup"`（裸 `mihomo-backup` 会被 SSH 命令行误判）。
+
+### 备份去重修复：排除机场缓存
+
+`mihomo` 每小时重写 `/etc/mihomo/providers/*.yaml`（内容没变 mtime 也变），原来「内容一致
+跳过」实际从未生效（每天新备份、5 份只覆盖 5 天）。已在 `mihomo-backup` 排除表加入
+`etc/mihomo/providers`（full/默认都排）→ 实测刷新 provider 后再备份输出「跳过」。
+恢复时 tar 不删已有文件：现网恢复保留现缓存；换新机恢复会按 `subs.list` 重新下载（需网络）。
+
+### 双机互斥默认关闭
+
+`mihomo-switch` 的 `peer_block()` 改为**仅当 `/etc/mihomo/peer-check` 存在才探测**
+（单路由默认跳过，`on` 省 3 秒超时）；对端 IP 通用 `x.x.x.1 ↔ x.x.x.2`。
+将来恢复双机：两台各 `touch /etc/mihomo/peer-check`。
+
+### 其他（同日）
+
+- `Kitty_Network` 订阅失效（URL 返回 204/0 字节），已停用但**保留 URL**（`subs.list` 第三列 0）。
+- `/etc/crontabs/root` 删除固件自带 `0 4 * * * /etc/coremark.sh`。

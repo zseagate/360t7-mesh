@@ -10,6 +10,8 @@
 #   POST action=mode&v=Auto|DIRECT|<组名>        切换全局出口
 #   POST action=secret&url=<新密钥>
 #   POST action=backup                            立即备份
+#   POST action=backup_restore&name=              从备份恢复（后台执行，会重启代理）
+#   GET  ?backup_download=<name>                  下载备份文件（binary）
 #   POST action=testurl&url=<延迟URL>&v=<测速URL> 自定义测试端点
 #   POST action=global_mode&v=global|direct|rule 全局模式切换
 #   POST action=region_add&name=&regex=          新增地区
@@ -66,6 +68,28 @@ write_subs() {
 	done
 	mv -f "$SUBS.tmp" "$SUBS"
 }
+
+# 备份下载：二进制输出，必须在 JSON 头之前处理
+if [ "$REQUEST_METHOD" != "POST" ]; then
+	case "$QUERY_STRING" in
+	backup_download=*)
+		bf=$(basename "$(urldecode "${QUERY_STRING#backup_download=}")")
+		case "$bf" in
+			mihomo-backup-*.tgz) ;;
+			*) printf 'Status: 400 Bad Request\nContent-Type: text/plain\n\n非法文件名\n'; exit 0 ;;
+		esac
+		fp="/root/$bf"
+		[ -f "$fp" ] || { printf 'Status: 404 Not Found\nContent-Type: text/plain\n\n文件不存在\n'; exit 0; }
+		printf 'Content-Type: application/gzip\n'
+		printf 'Content-Disposition: attachment; filename="%s"\n' "$bf"
+		printf 'Cache-Control: no-store\n'
+		printf 'Content-Length: %s\n' "$(wc -c < "$fp")"
+		printf '\n'
+		cat "$fp"
+		exit 0
+		;;
+	esac
+fi
 
 echo "Content-Type: application/json; charset=utf-8"
 echo "Cache-Control: no-store"
@@ -241,7 +265,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		exit 0
 		;;
 	backup)
-		if ps w 2>/dev/null | grep -q "[m]ihomo-backup"; then
+		if ps w 2>/dev/null | grep -q "[u]sr/sbin/mihomo-backup"; then
 			echo '{"ok":false,"msg":"已有备份任务在跑，请稍候"}'
 		else
 			nohup sh -c '/usr/sbin/mihomo-backup >>/tmp/mihomo-backup.log 2>&1' </dev/null >/dev/null 2>&1 &
@@ -262,6 +286,23 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		else
 			echo '{"ok":false,"msg":"删除失败"}'
 		fi
+		exit 0
+		;;
+	backup_restore)
+		NAME=$(basename "$(urldecode "$NAME")")
+		case "$NAME" in
+			mihomo-backup-*.tgz) ;;
+			*) echo '{"ok":false,"msg":"非法文件名"}'; exit 0 ;;
+		esac
+		[ -f "/root/$NAME" ] || { echo '{"ok":false,"msg":"备份不存在"}'; exit 0; }
+		if ps w 2>/dev/null | grep -q "[u]sr/sbin/mihomo-backup"; then
+			echo '{"ok":false,"msg":"已有备份/恢复任务在跑，请稍候"}'
+			exit 0
+		fi
+		# 后台恢复：会停/启 mihomo，恢复后按 disabled 标记对齐 DNS 链，避免全屋 DNS 挂
+		nohup sh -c "/usr/sbin/mihomo-backup restore '/root/$NAME' >>/tmp/mihomo-backup.log 2>&1; if [ -f /etc/mihomo/disabled ]; then /usr/sbin/mihomo-switch off >/dev/null 2>&1; else /usr/sbin/mihomo-switch on >/dev/null 2>&1 || { rm -f /etc/mihomo/disabled; /etc/init.d/mihomo start >/dev/null 2>&1; }; fi" </dev/null >/dev/null 2>&1 &
+		logger -t mihomo-ui "从备份恢复: $NAME"
+		echo '{"ok":true,"msg":"已开始恢复（约 10-20 秒，代理与 DNS 会短暂重启）"}'
 		exit 0
 		;;
 	close_conn)
