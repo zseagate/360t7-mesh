@@ -132,12 +132,14 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		fi
 		{ cat "$SUBS" 2>/dev/null; printf '%s|%s|1\n' "$NAME" "$URL"; } | write_subs || {
 			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		rm -rf /tmp/mihomo-ui-cache 2>/dev/null
 		logger -t mihomo-ui "订阅已添加: $NAME（共 $(count_subs) 个）"
 		;;
 	del)
 		NAME=$(sanitize "$NAME")
 		grep -q "^$NAME|" "$SUBS" 2>/dev/null || { echo '{"ok":false,"msg":"订阅不存在"}'; exit 0; }
 		grep -v "^$NAME|" "$SUBS" | write_subs || { echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		rm -rf /tmp/mihomo-ui-cache 2>/dev/null
 		logger -t mihomo-ui "订阅已删除: $NAME（剩 $(count_subs) 个）"
 		;;
 	toggle)
@@ -159,6 +161,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		esac
 		awk -F'|' -v n="$NAME" -v u="$URL" 'BEGIN{OFS="|"} $1==n{$2=u; print; next} NF==2{print $1,$2,1; next} {print}' "$SUBS" | write_subs || {
 			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		rm -rf /tmp/mihomo-ui-cache 2>/dev/null
 		logger -t mihomo-ui "订阅链接已更新: $NAME"
 		;;
 	proxy_set)
@@ -211,6 +214,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 				"http://127.0.0.1:9090/providers/proxies/$NAME" >/dev/null 2>&1
 			/etc/mihomo/gen-config.sh >/dev/null 2>&1
 			/etc/init.d/mihomo restart
+			rm -rf /tmp/mihomo-ui-cache 2>/dev/null
 			rmdir /tmp/mihomo-sub-update.lock 2>/dev/null
 		' sh "$NAME" </dev/null >/dev/null 2>&1 &
 		logger -t mihomo-ui "手动更新订阅 $NAME"
@@ -364,9 +368,27 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 fi
 
 # ---------- GET ----------
+# 取机场上报的流量信息（upload/download/total/expire）。
+# ⚠️ 必须 -L：Matcha 等机场订阅是 301 跳转，不跟随就完全拿不到 subscription-userinfo 头。
+# 结果缓存 10 分钟（同一 URL），避免每次打开管理页都逐条请求机场（每条最长 8s）。
 fetch_userinfo() {
-	curl -s -D - -o /dev/null -m 6 -H "User-Agent: clash.meta" -H "Accept: */*" "$1" 2>/dev/null \
-		| sed -n 's/^[Ss]ubscription-[Uu]serinfo:[[:space:]]*//p' | head -1 | tr -d '\r'
+	CD=/tmp/mihomo-ui-cache
+	mkdir -p "$CD" 2>/dev/null
+	cf="$CD/$(printf '%s' "${2:-x}" | tr -c 'A-Za-z0-9_.-' '_')"
+	if [ -f "$cf" ]; then
+		ts=$(date -r "$cf" +%s 2>/dev/null)
+		nurl=$(sed -n '1p' "$cf" 2>/dev/null)
+		if [ -n "$ts" ] && [ "$nurl" = "$1" ] && [ $(( $(date +%s) - ts )) -lt 600 ]; then
+			sed -n '2p' "$cf"
+			return 0
+		fi
+	fi
+	ui=$(curl -s -L -D - -o /dev/null -m 8 -H "User-Agent: clash.meta" -H "Accept: */*" "$1" 2>/dev/null \
+		| sed -n 's/^[Ss]ubscription-[Uu]serinfo:[[:space:]]*//p' | tail -1 | tr -d '\r')
+	if [ -n "$ui" ]; then
+		printf '%s\n%s\n' "$1" "$ui" > "$cf" 2>/dev/null
+	fi
+	printf '%s' "$ui"
 }
 fmt_bytes() {
 	awk -v b="$1" 'BEGIN{if(b==""){print "";exit}
@@ -727,7 +749,7 @@ speed=1*)
 	exit 0 ;;
 esac
 
-# 默认：订阅列表（含最后更新/下次更新/剩余流量/到期）
+# 默认：订阅列表（含最后更新/已用/总量/剩余/到期）
 printf '['
 first=1
 while IFS='|' read -r n u e; do
@@ -739,22 +761,29 @@ while IFS='|' read -r n u e; do
 		ts=$(date -r "$PF" +%s 2>/dev/null)
 		[ -n "$ts" ] && { upd=$(date -d "@$ts" '+%m-%d %H:%M' 2>/dev/null); nxt=$(date -d "@$((ts+3600))" '+%m-%d %H:%M' 2>/dev/null); }
 	fi
-	rem=""; exp=""
-	ui=$(fetch_userinfo "$u")
+	rem=""; exp=""; expd=""; used_s=""; tot_s=""; pct=""
+	ui=$(fetch_userinfo "$u" "$n")
 	if [ -n "$ui" ]; then
 		up=$(printf '%s' "$ui" | sed -n 's/.*upload=\([0-9]*\).*/\1/p')
 		dl=$(printf '%s' "$ui" | sed -n 's/.*download=\([0-9]*\).*/\1/p')
 		tot=$(printf '%s' "$ui" | sed -n 's/.*total=\([0-9]*\).*/\1/p')
 		ex=$(printf '%s' "$ui" | sed -n 's/.*expire=\([0-9]*\).*/\1/p')
-		if [ -n "$tot" ]; then
-			used=$(( ${up:-0} + ${dl:-0} )); remain=$(( tot - used )); [ "$remain" -lt 0 ] && remain=0
-			rem=$(fmt_bytes "$remain")
+		if [ -n "$tot" ] && [ "$tot" -gt 0 ] 2>/dev/null; then
+			usedb=$(( ${up:-0} + ${dl:-0} )); remain=$(( tot - usedb )); [ "$remain" -lt 0 ] && remain=0
+			used_s=$(fmt_bytes "$usedb"); tot_s=$(fmt_bytes "$tot"); rem=$(fmt_bytes "$remain")
+			pct=$(( usedb * 100 / tot ))
 		fi
-		[ -n "$ex" ] && exp=$(date -d "@$ex" '+%Y-%m-%d' 2>/dev/null)
+		if [ -n "$ex" ] && [ "$ex" -gt 0 ] 2>/dev/null; then
+			exp=$(date -d "@$ex" '+%Y-%m-%d' 2>/dev/null)
+			left=$(( (ex - $(date +%s)) / 86400 )); [ "$left" -lt 0 ] && left=0
+			expd="$left"
+		fi
 	fi
 	[ "$first" -eq 0 ] && printf ','
 	first=0
-	printf '{"name":"%s","url":"%s","enabled":%s,"updated":"%s","next":"%s","remain":"%s","expire":"%s"}' \
-		"$(json_escape "$n")" "$(json_escape "$u")" "$e" "$(json_escape "$upd")" "$(json_escape "$nxt")" "$(json_escape "$rem")" "$(json_escape "$exp")"
+	printf '{"name":"%s","url":"%s","enabled":%s,"updated":"%s","next":"%s","used":"%s","total":"%s","remain":"%s","usedpct":"%s","expire":"%s","expiredays":"%s"}' \
+		"$(json_escape "$n")" "$(json_escape "$u")" "$e" "$(json_escape "$upd")" "$(json_escape "$nxt")" \
+		"$(json_escape "$used_s")" "$(json_escape "$tot_s")" "$(json_escape "$rem")" "$(json_escape "$pct")" \
+		"$(json_escape "$exp")" "$(json_escape "$expd")"
 done < "$SUBS"
 printf ']\n'

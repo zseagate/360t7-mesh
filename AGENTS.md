@@ -599,14 +599,18 @@ metacubexd（`:9090/ui/`）把后端存在 `localStorage`：
    实现是 `PUT /proxies/Proxy`，即时生效不重启。
 3. 查看/修改面板 secret。
 
-**订阅列表详情（2026-11-19，commit `d4dd1ef`）**：每个订阅 URL 下方显示
-`更新 <最后更新时间> ｜ 下次 <+1h> ｜ 剩余 <流量> ｜ 到期 <日期>`。
+**订阅列表详情（2026-11-19 上线，2026-12-09 增强）**：每个订阅 URL 下方显示
+`更新 <最后更新时间> ｜ 下次 <+1h> ｜ 已用 <已用> / <总流量>（<百分比>%） ｜ 剩余 <流量> ｜ 到期 <日期>（<剩余天数> 天） ｜ 节点 <数量>`。
 - `更新/下次`：mihomo provider 缓存 `/etc/mihomo/providers/<名>.yaml` 的 mtime（`date -r`），
   下次 = mtime + `interval: 3600`（gen-config 里设的更新间隔）；
-- `剩余/到期`：**GET 订阅 URL（带 `User-Agent: clash.meta`，机场常需特定 UA 才返回）**，解析
-  响应头 `subscription-userinfo` 的 `upload/download/total/expire` → 剩余 = total − 已用；
-- ⚠️ 机场**不提供该头**（如 Matcha）只显示更新时间，不报错；剩余流量是机场 API 上报（全设备共享），
-  仅供参考；逐条 GET 订阅会让管理页加载慢几秒（`-m 6` 超时兜底）。
+- `已用/总量/剩余/到期`：**GET 订阅 URL**（`User-Agent: clash.meta`，机场常需特定 UA 才返回），
+  解析响应头 `subscription-userinfo` 的 `upload/download/total/expire`
+  → 已用 = upload + download，剩余 = total − 已用，百分比 = 已用/total；
+- ⚠️ **必须 `curl -L` 跟随 301**：`Matcha_Network` 的订阅是 301 跳转，早期没加 `-L` 时它
+  「看不到流量/到期」（不是机场不提供）；加 `-L` 后 5 个订阅全部有数据；
+- **结果缓存 10 分钟**（`/tmp/mihomo-ui-cache/<名>`，首行存 URL 做失效判断）：首次打开约
+  6-7 秒（逐条问机场），之后约 0.5 秒；订阅增删改/手动更新会清空缓存；
+- 机场未上报该头时显示「机场未上报流量信息」；剩余流量是机场 API 上报（**全设备共享**），仅供参考。
 
 **手动更新订阅（2026-11-24，commit `d16639d`）**：订阅列表每行加「更新」按钮
 （`POST action=sub_update&name=`），后台强制拉取该订阅 provider 缓存
