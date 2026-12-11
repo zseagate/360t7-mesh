@@ -26,8 +26,9 @@
 #   GET ?verify=<domain> -> 分流验证 {proxy:code,direct:code,proxy_ms,direct_ms}
 #   GET ?regions=1   -> 地区列表 [{name,regex}]
 #   GET ?tuninfo=1   -> TUN/GeoIP 信息 {excludeCount,geoipSize,geoipUpdated}
-#   GET ?logs=1      -> 最近日志 [{time,msg}]
+#   GET ?logs=1[&q=关键词] -> 最近日志 [{time,msg}]（q=忽略大小写过滤）
 #   GET ?backup_list=1 -> 最近备份列表
+#   POST action=close_domain&name=<域名> 关闭该域名的全部连接
 #   GET ?delay=1     -> 所有节点延迟 {node:ms}
 #   GET ?speed=1[&node=<节点>][&bytes=N] -> 下载测速
 SUBS=/etc/mihomo/subs.list
@@ -307,6 +308,30 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 		nohup sh -c "/usr/sbin/mihomo-backup restore '/root/$NAME' >>/tmp/mihomo-backup.log 2>&1; if [ -f /etc/mihomo/disabled ]; then /usr/sbin/mihomo-switch off >/dev/null 2>&1; else /usr/sbin/mihomo-switch on >/dev/null 2>&1 || { rm -f /etc/mihomo/disabled; /etc/init.d/mihomo start >/dev/null 2>&1; }; fi" </dev/null >/dev/null 2>&1 &
 		logger -t mihomo-ui "从备份恢复: $NAME"
 		echo '{"ok":true,"msg":"已开始恢复（约 10-20 秒，代理与 DNS 会短暂重启）"}'
+		exit 0
+		;;
+	close_domain)
+		# 关闭某域名的全部连接（某域名卡死时一键断开）：遍历 /connections 匹配 domain/host
+		# 域名直接传给 jq --arg（安全传参，无需消毒；含横线的域名也能正常匹配）
+		DOMAIN=$(urldecode "$NAME")
+		[ -z "$DOMAIN" ] && { echo '{"ok":false,"msg":"缺少域名"}'; exit 0; }
+		n=0
+		raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/connections" 2>/dev/null)
+		case "$raw" in
+			\{*)
+				tf=$(mktemp 2>/dev/null) || tf=/tmp/mihomo-cd-$$.tmp
+				printf '%s' "$raw" | jq -r --arg d "$DOMAIN" \
+					'[.connections[] | select(((.metadata.domain // .metadata.host // "") | ascii_downcase) | contains($d | ascii_downcase)) | .id] | .[]' > "$tf" 2>/dev/null
+				while IFS= read -r cid; do
+					[ -z "$cid" ] && continue
+					code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X DELETE \
+						-H "Authorization: Bearer $(secret)" "$API/connections/$cid" 2>/dev/null)
+					[ "$code" = "204" ] || [ "$code" = "200" ] && n=$((n+1))
+				done < "$tf"
+				rm -f "$tf"
+				;;
+		esac
+		echo "{\"ok\":true,\"msg\":\"已关闭 $n 条匹配连接\"}"
 		exit 0
 		;;
 	close_conn)
@@ -602,20 +627,29 @@ tuninfo=1)
 	fi
 	printf '{"excludeCount":%s,"geoipSizeKB":%s,"geoipUpdated":"%s"}\n' "$exclude" "${geoip_size:-0}" "$(json_escape "$geoip_upd")"
 	exit 0 ;;
-logs=1)
+logs=1*)
+	# 支持 &q=关键词 过滤（忽略大小写固定字符串，grep -F 无注入风险，中文关键词可用）
+	q=$(printf '%s' "$QUERY_STRING" | sed -n 's/^logs=1&q=//p')
+	q=$(urldecode "$q")
 	printf '['
 	first=1
-	logread 2>/dev/null | grep -i "mihomo" | tail -30 | while IFS= read -r line; do
-		# syslog 格式: "Thu Dec  3 04:00:00 2026 tag msg" -> 提取 "Dec  3 04:00:00"
-		ts=$(printf '%s' "$line" | sed -n 's/^[A-Z][a-z][a-z] \([A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\).*/\1/p')
-		# 去掉 syslog 前缀（日期 时间 tag proc:）
-		msg="$line"
-		[ -z "$ts" ] && ts="-"
-
-		[ "$first" -eq 0 ] && printf ','
-		first=0
-		printf '{"time":"%s","msg":"%s"}' "$(json_escape "$ts")" "$(json_escape "$msg")"
-	done
+	if [ -n "$q" ]; then
+		logread 2>/dev/null | grep -i "mihomo" | grep -iF -- "$q" | tail -30 | while IFS= read -r line; do
+			ts=$(printf '%s' "$line" | sed -n 's/^[A-Z][a-z][a-z] \([A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\).*/\1/p')
+			[ -z "$ts" ] && ts="-"
+			[ "$first" -eq 0 ] && printf ','
+			first=0
+			printf '{"time":"%s","msg":"%s"}' "$(json_escape "$ts")" "$(json_escape "$line")"
+		done
+	else
+		logread 2>/dev/null | grep -i "mihomo" | tail -30 | while IFS= read -r line; do
+			ts=$(printf '%s' "$line" | sed -n 's/^[A-Z][a-z][a-z] \([A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\).*/\1/p')
+			[ -z "$ts" ] && ts="-"
+			[ "$first" -eq 0 ] && printf ','
+			first=0
+			printf '{"time":"%s","msg":"%s"}' "$(json_escape "$ts")" "$(json_escape "$line")"
+		done
+	fi
 	printf ']\n'
 	exit 0 ;;
 backup_list=1)
