@@ -54,6 +54,7 @@ run cp "$SRC/www/cgi-bin/mihomo-sub" /www/cgi-bin/mihomo-sub
 run cp "$SRC/www/mihomo/index.html"  /www/mihomo/index.html
 run cp "$SRC/luci/controller/mihomo_ui.lua" /usr/lib/lua/luci/controller/mihomo_ui.lua
 run cp "$SRC/luci/view/mihomo_ui.htm"       /usr/lib/lua/luci/view/mihomo_ui.htm
+
 run chmod 755 /etc/mihomo/gen-config.sh /etc/init.d/mihomo \
 	/usr/sbin/adblock-update /usr/sbin/mihomo-backup \
 	/usr/sbin/mihomo-switch /usr/sbin/chinaip-update \
@@ -78,9 +79,14 @@ run uci set dhcp.@dnsmasq[0].noresolv=1
 # server 是 list 类型，必须用 add_list
 run sh -c "uci -q del_list dhcp.@dnsmasq[0].server='127.0.0.1#1053' 2>/dev/null || true"
 run uci add_list dhcp.@dnsmasq[0].server=127.0.0.1#1053
+# 显式下发 DNS 服务器地址（option 6），确保客户端拿到路由器 DNS
+run sh -c "uci -q del_list dhcp.lan.dhcp_option='6,192.168.9.1' 2>/dev/null || true"
+run uci add_list dhcp.lan.dhcp_option=6,192.168.9.1
 run uci commit dhcp
 
 say "6. TUN 接口加入 LAN 区域（否则 LAN→tun 转发会被丢）"
+# ⚠️ mihomo0 必须在防火墙 zone 里，代理开/关都不可删！
+# 清理服务时 NEVER 动 firewall.@zone[0].device 里的 mihomo0
 run sh -c "uci -q del_list firewall.@zone[0].device='mihomo0' 2>/dev/null || true"
 run uci add_list firewall.@zone[0].device=mihomo0
 run uci commit firewall
@@ -111,12 +117,14 @@ run /usr/sbin/adblock-update || echo "  [warn] 广告规则更新失败，保留
 
 say "10. 定时任务"
 if [ "$DRY" -eq 0 ]; then
-	grep -q 'mihomo-backup'   /etc/crontabs/root 2>/dev/null || echo "0 4 * * * /usr/sbin/mihomo-backup >/dev/null 2>&1" >> /etc/crontabs/root
+	grep -q 'mihomo-backup'   /etc/crontabs/root 2>/dev/null || echo "0 4 * * 1 /usr/sbin/mihomo-backup KEEP=7 >/dev/null 2>&1" >> /etc/crontabs/root
 	grep -q 'adblock-update'  /etc/crontabs/root 2>/dev/null || echo "30 4 * * * /usr/sbin/adblock-update >/dev/null 2>&1" >> /etc/crontabs/root
 	grep -q 'chinaip-update'  /etc/crontabs/root 2>/dev/null || echo "50 4 * * 1 /usr/sbin/chinaip-update >/dev/null 2>&1" >> /etc/crontabs/root
 	grep -q 'wan-watchdog'    /etc/crontabs/root 2>/dev/null || echo "* * * * * /usr/bin/wan-watchdog.sh" >> /etc/crontabs/root
+	# 删固件自带 coremark cron
+	sed -i '/coremark/d' /etc/crontabs/root 2>/dev/null || true
 	/etc/init.d/cron restart
-	echo "  已添加：每天 4:00 备份（内容去重）、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗"
+	echo "  已添加：周一 4:00 备份（KEEP=7）、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗"
 fi
 
 say "完成"

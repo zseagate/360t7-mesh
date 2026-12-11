@@ -804,12 +804,30 @@ mihomo-backup clean           # 只做轮转清理
 3. **验证要验全**：第一次"日志过滤通过"是误报——`head -c 250` 截断的输出恰好全是 mihomo-switch 行，实际过滤是坏的。**截断输出≠验证通过**，要用不可能匹配的关键词（zzznonexist 应返回 `[]`）反证
 4. **重组卡片丢了 `id="msg"` 容器（2026-12-10 用户报「当前出口无法手动切换」）**：合并「当前出口」+「节点延迟」卡片时把 `<div id="msg">` 提示容器漏掉了，`setMsg()` 写 null 抛 TypeError → switchMode 后半段（loadModes 高亮）不执行 → **点击实际生效但界面零反馈**，看起来像切不动。**教训：① 合并 DOM 卡片时先 grep 所有被 JS 引用的 id 是否还在；② setMsg 之类全局函数加 null 防护（已加）；③ 验证交互必须真的点一次按钮，不能只看渲染**
 
+## 2026-12-11 出厂重置重建：代理部署 + 服务精简 + 防火墙坑（当前生效）
+
+**背景**：路由器被恢复出厂设置（overlay 清空），从零重建代理全套 + 精简 LuCI 服务 + 配置无线。
+
+### 已执行
+
+- **代理**：mihomo **v1.19.34**（ghfast.top 下载）；`install.sh` 部署全套脚本/管理页/LuCI 挂载/面板；5 个订阅写入 subs.list；广告规则 96,199 条已加载；cron：周一 4:00 备份（KEEP=7）/ 每天 4:30 广告 / 周一 4:50 CN IP / 每分钟 WAN 看门狗；删 coremark cron。
+- **无线**（commit 持久化）：radio0 = `greenzx_2.4G`/psk2/`03513572526`/ch6/HT20/txpower 27；radio1 = `greenzx_5G`/psk2/同密码/ch149/HE80/txpower 29。2.4G 定 ch6 是因为 ch1 有自家 D1 中继同频干扰（12-09 结论），HT20 是因为打印机（DeskJet 5820）是 11n 设备。
+- **服务精简**（卸载 LuCI 应用，不动 luci 核心）：ddns/eqos/filetransfer/oaf/serverchan/arpbind/autoreboot/appfilter/ddnsto/passwall/upnp；删残留 init 脚本 + 配置 + 防火墙 include + LuCI controller/view/model 文件；清 `/tmp/luci-indexcache` + 重启 uhttpd。LuCI 服务菜单只剩「代理管理」。
+- **DHCP DNS**：显式添加 `dhcp.lan.dhcp_option="6,192.168.9.1"`，确保客户端拿到路由器 DNS。
+
+### 踩坑记录（本次）
+
+1. **删 mihomo0 出防火墙 zone 导致代理开启后客户端断网（2026-12-11 用户报「开启代理后反倒不正常」）**：清理服务时误执行 `uci -q del_list firewall.@zone[0].device=mihomo0`——代理关闭时 mihomo0 接口不存在，防火墙 zone 里有个不存在的设备无影响；但代理开启时 mihomo0 UP，LAN→TUN 流量在 FORWARD 链被 DROP（zone_lan 不含 mihomo0），客户端全部断网。**修复：`uci add_list firewall.@zone[0].device=mihomo0` + commit + reload**。**教训：清理服务时 NEVER 动 `firewall.@zone[0].device` 里的 mihomo0——它是 mihomo TUN 模式的生命线，代理开/关都必须在 zone 里。**
+2. **LuCI 404 事故（2026-12-11 初版部署时）**：卸载 LuCI 应用时误删了 `/www/cgi-bin/luci/` 的编译产物，且 LuCI 包被 opkg 标记为 "not-installed"，`/rom` 有 lua 源但编译产物不在。**教训：只清 `luci-app-*`（appfilter/ddns/passwall 等），绝不卸载 `luci-base`/`luci-compat`/`luci-mod-admin-full`/`luci-theme-*` 核心包；从 /rom 拷文件后 `chmod +x` 所有 .lua；`rfc1918_filter` 出厂是 `0` 不要改。**
+3. **cron 备份频率**：用户要求改为每周一 4:00 + 保留 7 份（KEEP=7），已改。install.sh 已同步更新。
+
 ## 操作约束
 
 - 这是**在线生产设备**：除非用户明确要求，不要 `reboot`、`sysupgrade`、刷机或改网络/无线配置。
 - 修改配置用 `uci set` + `uci commit`，否则重启后丢失；临时验证命令可放 `/tmp`。
 - 不要为了修 `uhttpd` 去 `opkg install` 引擎或改防火墙；先按上面的已知故障核对。
 - 诊断时临时启动的前台进程（如测试用 `uhttpd -f -p 8080`）用完要 `kill`，避免残留监听端口。
+- **防火墙 zone `device` 列表里的 `mihomo0` 永远不要删**——它是 mihomo TUN 模式的生命线，代理开/关都必须在 zone 里。
 
 ## 备份下载/恢复 + 互斥默认关闭（2026-12-09，当前生效，取代上文「双机代理重建 + 互斥」）
 
