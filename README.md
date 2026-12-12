@@ -27,6 +27,7 @@
 
 | 日期 | 内容 |
 |---|---|
+| 2026-12-11 | **出厂重置重建**：路由器恢复出厂后从零部署代理全套（mihomo v1.19.34 + 5 订阅 + 96,199 条广告规则）；`install.sh` 补 DHCP DNS option 6（显式下发 192.168.9.1 给客户端）；cron 备份改周一 4:00 + KEEP=7；LuCI 服务菜单精简至只剩「代理管理」；2.4G 定 ch6/HT20（避开自家 D1 同频 + 打印机 11n 兼容）；**防火墙坑：清理服务时误删 mihomo0 出 zone → 代理开启后客户端断网**（已修复 + 记入约束） |
 | 2026-12-09 | **订阅详情补全（已用/总量/剩余/到期）**：订阅列表每行显示 `已用 X / 总量（N%）｜剩余 Y｜到期 日期（N 天）`；根因是 `Matcha_Network` 订阅为 301 跳转，`curl` 没加 `-L` 拿不到 `subscription-userinfo` 头（误以为是机场不提供）；加 `-L` 后 5 个订阅全部有数据，另加 10 分钟缓存（首次 6-7 秒 → 之后 0.5 秒），新增订阅同样立即显示 |
 | 2026-12-09 | **备份可下载/恢复 + 互斥默认关闭**：管理页备份列表加「下载/恢复」（恢复后台执行、约 10-20 秒、自动按代理状态对齐 DNS，且不会把管理页回退成旧版）；备份排除机场缓存后「内容去重」真正生效（之前 provider 每小时重写导致天天新备份）；卧室 AP 停用后 `mihomo-switch` 双机互斥改为 `peer-check` 标记开关（默认不探测，省 3 秒）；管理页「恢复」实测通过。另：Turbo ACC DNS 守卫补丁（`scripts/patch-turboacc-dns.sh`） |
 | 2026-12-05 | **mesh 回程 2.4G→5G**：双机新固件（24.10.5/内核 6.18.65）不再压单流，mesh 从 radio0(2.4G) 改回 radio1(5G ch149/HE80)；回程 -45dBm/1200.9Mbps 双流（metric 7），远超旧 2.4G ~110Mbps 上限；radio0 改纯 AP；roam-steer.neighbors 已更新 5G NR |
@@ -605,7 +606,7 @@ LAN 客户端 → dnsmasq:53 → mihomo DNS:1053（redir-host，DoH 上游）
 | 订阅管理 | 中文网页 `http://<路由器IP>/mihomo/`，也可从 LuCI **服务 → 代理管理** 进入；最多 10 个订阅 |
 | 出口切换 | 默认锁定**单一地区**（同地区内换节点、出口国家不变，避免跨国跳变触发风控）；`Auto` 仅备选，另有 `DIRECT` 一键关停 |
 | 广告拦截 | anti-AD 约 9.9 万条，`adblock-update` 每天 4:30 自动更新并热重载 |
-| 备份 | `mihomo-backup` 每天 4:00 自动备份（内容去重，配置未变不写 flash），保留 5 份；网页可**下载 / 恢复 / 删除** |
+| 备份 | `mihomo-backup` 每周一 4:00 自动备份（内容去重，配置未变不写 flash），保留 7 份；网页可**下载 / 恢复 / 删除** |
 | 连接管理 | 实时活跃连接列表，可单条/全部关闭 |
 | 分流验证 | 输入域名，分别经代理和直连测试，对比状态码与延迟 |
 | 节点详情 | 延迟列表点节点名展开类型/服务器/端口/传输/加密 |
@@ -619,12 +620,13 @@ sh proxy/install.sh --dry-run
 sh proxy/install.sh
 ```
 
-⚠️ 四个关键点（详见 proxy/README.md 排坑）：
+⚠️ 五个关键点（详见 proxy/README.md 排坑）：
 
 1. 本固件没有 `firewall4`，**Nikki / OpenClash 这类基于 fw4 的方案装不上**，TUN 模式才是正解；
-2. `dnsmasq` 的 `server` 是 **list**，必须 `uci add_list` + `noresolv=1`；
-3. `mihomo0` 必须加进 LAN 防火区域，否则 LAN→tun 转发被丢；
-4. **卧室已卸载代理**（2026-11-24），代理只在客厅（192.168.9.1）运行；2026-12-09 起卧室 AP 停用、只剩单台，`mihomo-switch` 的双机互斥探测默认关闭（`/etc/mihomo/peer-check` 标记开启），`on` 不再等 3 秒超时。
+2. `dnsmasq` 的 `server` 是 **list**，必须 `uci add_list` + `noresolv=1`；另需显式下发 DHCP option 6（`dhcp.lan.dhcp_option=6,192.168.9.1`）确保客户端拿到路由器 DNS；
+3. **`mihomo0` 必须在防火墙 zone 里，代理开/关都不可删**——清理服务时 NEVER 动 `firewall.@zone[0].device` 里的 mihomo0，否则代理开启后 LAN→TUN 流量被 DROP、客户端全部断网；
+4. **卧室已卸载代理**（2026-11-24），代理只在客厅（192.168.9.1）运行；2026-12-09 起卧室 AP 停用、只剩单台，`mihomo-switch` 的双机互斥探测默认关闭（`/etc/mihomo/peer-check` 标记开启），`on` 不再等 3 秒超时；
+5. **只清 LuCI 应用**（`luci-app-*`），绝不卸载 `luci-base`/`luci-compat`/`luci-mod-admin-full`/`luci-theme-*` 核心包——卸载后 LuCI 404 无法恢复。
 
 ---
 

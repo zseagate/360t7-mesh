@@ -50,7 +50,7 @@ dnsmasq ──上游──► mihomo DNS 127.0.0.1:1053（redir-host）
 | `regions.conf` | `/etc/mihomo/regions.conf` | 地区分组定义，格式 `显示名|节点名正则` |
 | `mihomo.init` | `/etc/init.d/mihomo` | procd 自启（respawn） |
 | `adblock-update.sh` | `/usr/sbin/adblock-update` | 下载 anti-AD → 转纯域名 → 热重载 |
-| `mihomo-backup.sh` | `/usr/sbin/mihomo-backup` | 备份/恢复/轮转（保留 5 份，内容去重） |
+| `mihomo-backup.sh` | `/usr/sbin/mihomo-backup` | 备份/恢复/轮转（保留 7 份，内容去重） |
 | `www/mihomo/index.html` | `/www/mihomo/index.html` | 中文管理页（订阅增删、停启、出口切换、密钥） |
 | `www/cgi-bin/mihomo-sub` | `/www/cgi-bin/mihomo-sub` | 管理页后端（CGI） |
 | `luci/controller/mihomo_ui.lua` | `/usr/lib/lua/luci/controller/` | 把管理页挂进 LuCI 菜单：服务 → 代理管理 |
@@ -98,12 +98,12 @@ ssh root@192.168.9.1 'sh /tmp/proxy/install.sh'
 2. 安装脚本、页面、LuCI 菜单、看门狗、UI 补丁脚本；
 3. 生成 secret（已存在则保留）；
 4. 生成初始配置（此时无订阅，全部直连）；
-5. `dnsmasq` 设 `noresolv=1` + `server=127.0.0.1#1053`（**注意是 `add_list`，见坑 2**）；
-6. `mihomo0` 加入 LAN 防火区域；
+5. `dnsmasq` 设 `noresolv=1` + `server=127.0.0.1#1053`（**注意是 `add_list`，见坑 2**）+ 显式下发 DHCP option 6（`dhcp.lan.dhcp_option=6,192.168.9.1`）；
+6. `mihomo0` 加入 LAN 防火区域（**代理开/关都不可删**，清理服务时 NEVER 动 `firewall.@zone[0].device` 里的 mihomo0）；
 7. 写 `/etc/sysupgrade.conf` 保留清单；
 8. 启动服务；
 9. 首次拉取广告规则；
-10. 加 cron（每天 4:00 备份、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗）。
+10. 加 cron（每周一 4:00 备份 KEEP=7、每天 4:30 更新广告规则、每周一 4:50 更新 CN IP、每分钟 WAN 看门狗）；删固件自带 coremark cron。
 
 ---
 
@@ -278,6 +278,7 @@ tun:
 **定期更新列表**（`chinaip-update.sh`，cron 每周一 04:50）：
 
 ```sh
+<<<<<<< HEAD
 chinaip-update             # 下载→合并(v4+v6)→校验→落盘→重生成 config→重启 mihomo
 chinaip-update --check     # 只测 v4/v6 源可用性
 chinaip-update --status    # 当前条数与上次结果
@@ -288,6 +289,14 @@ chinaip-update --status    # 当前条数与上次结果
 - `china_ip_list.txt`、`chinaip-update.sh` 均已加入 `/etc/sysupgrade.conf` 保留清单。
 
 > ⚠️ v4 段来自 `17mon/china_ip_list`，v6 段来自 `gaoyifan/china-operator-ip/china6.txt`；两段独立下载、合并去重后写入。
+=======
+chinaip-update             # 下载→校验(≥5000条)→落盘→重生成 config→重启 mihomo
+chinaip-update --check     # 只测源可用性
+chinaip-update --status    # 当前条数与上次结果
+```
+
+- 内容无变化时**跳过不重启**（避免无谓断流）；
+>>>>>>> origin/master
 - 结果写 `/etc/mihomo/chinaip.state`（`时间|状态|条数|来源|说明`）；
 - `china_ip_list.txt`、`chinaip-update.sh` 均已加入 `/etc/sysupgrade.conf` 保留清单。
 
@@ -348,7 +357,7 @@ mihomo-backup list|restore|clean
 - 管理页「备份」卡片支持 **下载 / 恢复 / 删除**（`GET ?backup_download=`、`POST action=backup_restore`）；
 - 所有关键文件已写入 `/etc/sysupgrade.conf`，**升级固件不会丢**。
 
-定时备份：**每天 4:00**。备份脚本内置内容去重（配置未变直接跳过，不写 flash），
+定时备份：**每周一 4:00**（KEEP=7）。备份脚本内置内容去重（配置未变直接跳过，不写 flash），
 所以日常成本为零；规则/配置真变了才会新增一份。早先曾因「provider 缓存每小时重写导致
 天天新备份」把 cron 改成每月，排除 `providers/` 后已恢复每天（见上）：
 
@@ -406,7 +415,7 @@ metacubexd v1.278.1 的 `wRaCi-60.js` 在**没有配置 endpoint** 时有两个 
 5. **空间红线**：AGH(32MB) 与 mihomo(57MB) 无法共存（实测只剩 464KB）；二选一。
 6. **下载不稳**：GitHub 直链常被 reset，用镜像 `https://ghfast.top/https://github.com/...`。
 7. **订阅写入竞态**：早期版本每次请求都重写 `subs.list`，并发提交会丢条目；
-   现在改为「读全量 → 写临时文件 → `mv` 原子替换」，并保留 5 份带时间戳快照。
+   现在改为「读全量 → 写临时文件 → `mv` 原子替换」，并保留 7 份带时间戳快照。
 8. **`grep` 不支持 `(?i)`**：mihomo 的 filter 支持，但生成器里做预判时要去掉，改用 `grep -i`。
 9. **内存红线**：256MB 设备上 mihomo 堆峰值可达 80MB，曾被内核 OOM 杀过 7 次；
    init 脚本里已加 `GOGC=40 GOMEMLIMIT=80MiB` 限制 Go 堆。若仍频繁 OOM，优先关掉
@@ -414,8 +423,12 @@ metacubexd v1.278.1 的 `wRaCi-60.js` 在**没有配置 endpoint** 时有两个 
 10. **地区误匹配**：判断某个地区有没有节点时，只匹配 `name:` 行，否则 URL 里的 `de`/`uk` 会造成误判。
 11. **固件无 `setsid`**：cgi-bin 里后台命令用 `setsid` 会 `not found`，**从未执行**（adblock 更新、订阅增删后重启等都静默失效）；改用 **`nohup`**。
 12. **升级内核空间坑**：**运行中的 mihomo 进程持有旧内核文件，`rm` 后空间不释放**（`exe=/usr/bin/mihomo.old (deleted)`），overlay 仍满 → 必须先 `mihomo stop` 释放空间才能替换（升级短暂断代理 1-2 分钟）。
+<<<<<<< HEAD
 13. **面板版本标签**（metacubexd `index.html` 注入）：匹配版本号时**必须跳过 `script/style` 内文本**
 14. **IPv6 NAT 缺失**：fw3 不自动生成 masq_i6，需手动写 `/etc/firewall.user` 的 `ip6tables` 规则；`iptables` 对 IPv6 地址掩码报 `invalid mask '48'`，**必须用 `ip6tables`**。部署时 install.sh 已固化此步，手工改过则下次重装可能丢失。（否则 `Version:"1.276.0"` 在 config script 里被误扫）；面板有 service worker 缓存，改后需**硬刷新**。
+=======
+13. **面板版本标签**（metacubexd `index.html` 注入）：匹配版本号时**必须跳过 `script/style` 内文本**（否则 `Version:"1.276.0"` 在 config script 里被误扫）；面板有 service worker 缓存，改后需**硬刷新**。
+>>>>>>> origin/master
 
 ---
 

@@ -27,6 +27,7 @@ set_state() {
 SOURCES="
 https://cdn.jsdelivr.net/gh/17mon/china_ip_list@master/china_ip_list.txt
 https://ghfast.top/https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt
+<<<<<<< HEAD
 
 # v6 源
 https://cdn.jsdelivr.net/gh/gaoyifan/china-operator-ip@ip-lists/china6.txt
@@ -36,6 +37,9 @@ https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt
 # v6 源
 https://cdn.jsdelivr.net/gh/gaoyifan/china-operator-ip@ip-lists/china6.txt
 https://raw.githubusercontent.com/gaoyifan/china-operator-ip@ip-lists/china6.txt
+=======
+https://raw.githubusercontent.com/17mon/china_ip_list/master/china_ip_list.txt
+>>>>>>> origin/master
 "
 
 fetch_ok() {

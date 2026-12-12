@@ -105,6 +105,7 @@ else
 	echo "  [dry] 追加保留条目到 /etc/sysupgrade.conf"
 fi
 
+<<<<<<< HEAD
 
 say "8. IPv6 NAT（fw3 不自动生成 masq_i6，手动写 /etc/firewall.user）"
 if [ "$DRY" -eq 0 ]; then
@@ -116,6 +117,8 @@ else
 	echo "  [dry] 追加 IPv6 NAT 到 /etc/firewall.user"
 fi
 
+=======
+>>>>>>> origin/master
 say "8. 启动服务"
 run /etc/init.d/mihomo enable
 run /etc/init.d/firewall reload
