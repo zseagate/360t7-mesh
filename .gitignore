@@ -1,0 +1,12 @@
+# 本地草稿与素材
+docs/
+assets/
+
+# 敏感文件：密码/密钥一律不入库
+.wifikey
+*.key
+secret*
+*.secret
+
+# 运行产物
+__pycache__/

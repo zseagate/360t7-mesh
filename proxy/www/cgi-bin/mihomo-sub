@@ -1,0 +1,825 @@
+#!/bin/sh
+# mihomo 订阅管理 CGI
+#   GET              -> 订阅列表 JSON [{name,url,enabled}]
+#   GET ?info=1      -> 面板连接信息 {backend,secret}
+#   GET ?mode=1      -> 当前全局模式 {mode,groups}
+#   POST action=add&name=&url=
+#   POST action=del&name=
+#   POST action=toggle&name=                     启用/停用
+#   POST action=edit&name=&url=                  原地编辑订阅 URL
+#   POST action=mode&v=Auto|DIRECT|<组名>        切换全局出口
+#   POST action=secret&url=<新密钥>
+#   POST action=backup                            立即备份
+#   POST action=backup_restore&name=              从备份恢复（后台执行，会重启代理）
+#   GET  ?backup_download=<name>                  下载备份文件（binary）
+#   POST action=testurl&url=<延迟URL>&v=<测速URL> 自定义测试端点
+#   POST action=global_mode&v=global|direct|rule 全局模式切换
+#   POST action=region_add&name=&regex=          新增地区
+#   POST action=region_del&name=                  删除地区
+#   GET ?status=1     -> 运行状态 {version,memMB,memTotalMB,uptime,dnsUpstream,dnsOK}
+#   GET ?rules=1     -> 规则命中统计 [{name,proxy,hits,misses}]
+#   GET ?exitip=1    -> 出口验证 {direct,proxy}（ip|country）
+#   GET ?netlag=1    -> 网络延迟 {avg, items[{name,ms}]}（Google/Cloudflare/GitHub 经当前出口）
+#   GET ?connections=1 -> 活跃连接 [{id,domain,sourceIP,proxy,rule,upload,download}]
+#   GET ?nodestats=1 -> 订阅节点数 [{name,total}]
+#   GET ?nodetail=<name> -> 节点详情 {type,server,port,udp,network}
+#   GET ?verify=<domain> -> 分流验证 {proxy:code,direct:code,proxy_ms,direct_ms}
+#   GET ?regions=1   -> 地区列表 [{name,regex}]
+#   GET ?tuninfo=1   -> TUN/GeoIP 信息 {excludeCount,geoipSize,geoipUpdated}
+#   GET ?logs=1[&q=关键词] -> 最近日志 [{time,msg}]（q=忽略大小写过滤）
+#   GET ?backup_list=1 -> 最近备份列表
+#   POST action=close_domain&name=<域名> 关闭该域名的全部连接
+#   GET ?delay=1     -> 所有节点延迟 {node:ms}
+#   GET ?speed=1[&node=<节点>][&bytes=N] -> 下载测速
+SUBS=/etc/mihomo/subs.list
+GEN=/etc/mihomo/gen-config.sh
+API=http://127.0.0.1:9090
+MAX_SUBS=10
+TESTURL=/etc/mihomo/test.url
+REGIONS=/etc/mihomo/regions.conf
+
+[ -f "$SUBS" ] || : > "$SUBS"
+
+urldecode() {
+	printf '%b' "$(printf '%s' "$1" | sed -e 's/+/ /g' -e 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
+}
+sanitize()   { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-40; }
+json_escape(){ printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+secret()     { cat /etc/mihomo/.secret 2>/dev/null; }
+count_subs() { grep -c . "$SUBS" 2>/dev/null || echo 0; }
+
+# 测试端点配置：/etc/mihomo/test.url 两行（1=延迟测试 URL，2=下载测速 URL，不带查询串）
+read_test_urls() {
+	delay_url=$(sed -n '1p' "$TESTURL" 2>/dev/null)
+	speed_url=$(sed -n '2p' "$TESTURL" 2>/dev/null)
+	[ -n "$delay_url" ] || delay_url='http://www.gstatic.com/generate_204'
+	[ -n "$speed_url" ] || speed_url='https://speed.cloudflare.com/__down'
+}
+
+# 原子写入：先写临时文件，再改名；改前留一份 .bak
+write_subs() {
+	cat > "$SUBS.tmp" || return 1
+	[ -s "$SUBS.tmp" ] || { rm -f "$SUBS.tmp"; return 1; }
+	cp -f "$SUBS" "$SUBS.bak" 2>/dev/null
+	cp -f "$SUBS" "$SUBS.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null
+	i=0
+	for f in $(ls -1t "$SUBS".bak.* 2>/dev/null); do
+		i=$((i+1))
+		[ "$i" -gt 5 ] && rm -f "$f"
+	done
+	mv -f "$SUBS.tmp" "$SUBS"
+}
+
+# 备份下载：二进制输出，必须在 JSON 头之前处理
+if [ "$REQUEST_METHOD" != "POST" ]; then
+	case "$QUERY_STRING" in
+	backup_download=*)
+		bf=$(basename "$(urldecode "${QUERY_STRING#backup_download=}")")
+		case "$bf" in
+			mihomo-backup-*.tgz) ;;
+			*) printf 'Status: 400 Bad Request\nContent-Type: text/plain\n\n非法文件名\n'; exit 0 ;;
+		esac
+		fp="/root/$bf"
+		[ -f "$fp" ] || { printf 'Status: 404 Not Found\nContent-Type: text/plain\n\n文件不存在\n'; exit 0; }
+		printf 'Content-Type: application/gzip\n'
+		printf 'Content-Disposition: attachment; filename="%s"\n' "$bf"
+		printf 'Cache-Control: no-store\n'
+		printf 'Content-Length: %s\n' "$(wc -c < "$fp")"
+		printf '\n'
+		cat "$fp"
+		exit 0
+		;;
+	esac
+fi
+
+echo "Content-Type: application/json; charset=utf-8"
+echo "Cache-Control: no-store"
+echo
+
+api_put() { # $1=path $2=json
+	curl -sS -m 15 -o /dev/null -w '%{http_code}' -X PUT \
+		-H "Authorization: Bearer $(secret)" -H 'Content-Type: application/json' \
+		-d "$2" "$API$1" 2>/dev/null
+}
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	LEN=${CONTENT_LENGTH:-0}
+	[ "$LEN" -gt 8192 ] && LEN=8192
+	BODY=$(dd bs=1 count="$LEN" 2>/dev/null)
+	ACTION=""; NAME=""; URL=""; VAL=""
+	for pair in $(printf '%s' "$BODY" | tr '&' '\n'); do
+		k=${pair%%=*}; v=${pair#*=}
+		case "$k" in
+			action) ACTION=$(urldecode "$v") ;;
+			name)   NAME=$(urldecode "$v") ;;
+			url)    URL=$(urldecode "$v") ;;
+			v)      VAL=$(urldecode "$v") ;;
+		esac
+	done
+
+	case "$ACTION" in
+	add)
+		NAME=$(sanitize "$NAME")
+		case "$URL" in
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"订阅链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		[ -z "$NAME" ] && { echo '{"ok":false,"msg":"名称不能为空"}'; exit 0; }
+		grep -q "^$NAME|" "$SUBS" 2>/dev/null && { echo '{"ok":false,"msg":"同名订阅已存在，请换个名称"}'; exit 0; }
+		cnt=$(count_subs)
+		if [ "$cnt" -ge "$MAX_SUBS" ]; then
+			echo "{\"ok\":false,\"msg\":\"最多支持 $MAX_SUBS 个订阅，已用 $cnt 个。请先删除不用的\"}"
+			exit 0
+		fi
+		{ cat "$SUBS" 2>/dev/null; printf '%s|%s|1\n' "$NAME" "$URL"; } | write_subs || {
+			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		rm -rf /tmp/mihomo-ui-cache 2>/dev/null
+		logger -t mihomo-ui "订阅已添加: $NAME（共 $(count_subs) 个）"
+		;;
+	del)
+		NAME=$(sanitize "$NAME")
+		grep -q "^$NAME|" "$SUBS" 2>/dev/null || { echo '{"ok":false,"msg":"订阅不存在"}'; exit 0; }
+		grep -v "^$NAME|" "$SUBS" | write_subs || { echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		rm -rf /tmp/mihomo-ui-cache 2>/dev/null
+		logger -t mihomo-ui "订阅已删除: $NAME（剩 $(count_subs) 个）"
+		;;
+	toggle)
+		NAME=$(sanitize "$NAME")
+		cur=$(awk -F'|' -v n="$NAME" '$1==n{print ($3==""?1:$3)}' "$SUBS")
+		[ -z "$cur" ] && { echo '{"ok":false,"msg":"订阅不存在"}'; exit 0; }
+		new=$((1-cur))
+		awk -F'|' -v n="$NAME" -v v="$new" 'BEGIN{OFS="|"} $1==n{$3=v; print; next} NF==2{print $1,$2,1; next} {print}' "$SUBS" | write_subs || {
+			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		logger -t mihomo-ui "订阅$([ "$new" = "1" ] && echo 启用 || echo 停用): $NAME"
+		;;
+	edit)
+		NAME=$(sanitize "$NAME")
+		URL=$(urldecode "$URL")
+		grep -q "^$NAME|" "$SUBS" 2>/dev/null || { echo '{"ok":false,"msg":"订阅不存在"}'; exit 0; }
+		case "$URL" in
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"订阅链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		awk -F'|' -v n="$NAME" -v u="$URL" 'BEGIN{OFS="|"} $1==n{$2=u; print; next} NF==2{print $1,$2,1; next} {print}' "$SUBS" | write_subs || {
+			echo '{"ok":false,"msg":"写入失败"}'; exit 0; }
+		rm -rf /tmp/mihomo-ui-cache 2>/dev/null
+		logger -t mihomo-ui "订阅链接已更新: $NAME"
+		;;
+	proxy_set)
+		case "$VAL" in
+			on|off) ;;
+			*) echo '{"ok":false,"msg":"非法参数"}'; exit 0 ;;
+		esac
+		SWITCH_OUT=$(/usr/sbin/mihomo-switch "$VAL" 2>&1)
+		SWITCH_RC=$?
+		if [ "$SWITCH_RC" -ne 0 ]; then
+			echo '{"ok":false,"msg":"主代理未关闭，不允许开启"}'
+			logger -t mihomo-ui "开启代理被互斥拦截：主代理未关闭，不允许开启"
+			exit 0
+		fi
+		if [ "$VAL" = "on" ]; then
+			echo '{"ok":true,"msg":"代理已开启"}'
+		else
+			echo '{"ok":true,"msg":"代理已关闭，DNS 已切回直连"}'
+		fi
+		exit 0
+		;;
+	adblock_toggle)
+		cur=$(cat /etc/mihomo/adblock.enabled 2>/dev/null || echo 1)
+		[ "$cur" = "1" ] && new=0 || new=1
+		printf '%s\n' "$new" > /etc/mihomo/adblock.enabled
+		logger -t mihomo-ui "广告拦截$([ "$new" = "1" ] && echo 开启 || echo 关闭)"
+		;;
+	adblock_update)
+		if ps w 2>/dev/null | grep -q "[a]dblock-update"; then
+			echo '{"ok":false,"msg":"已有更新任务在跑，请稍候"}'
+			exit 0
+		fi
+		nohup sh -c '/usr/sbin/adblock-update >>/tmp/adblock-update.log 2>&1' </dev/null >/dev/null 2>&1 &
+		logger -t mihomo-ui "手动触发广告规则更新"
+		echo '{"ok":true,"msg":"已开始更新，约 10-30 秒后刷新查看结果"}'
+		exit 0
+		;;
+	sub_update)
+		NAME=$(urldecode "$NAME")
+		case "$NAME" in
+			""|*'"'*|*\\*) echo '{"ok":false,"msg":"缺少订阅名"}'; exit 0 ;;
+		esac
+		grep -q "^$NAME|" "$SUBS" 2>/dev/null || { echo '{"ok":false,"msg":"订阅不存在"}'; exit 0; }
+		LOCK=/tmp/mihomo-sub-update.lock
+		mkdir "$LOCK" 2>/dev/null || { echo '{"ok":false,"msg":"已有订阅更新任务在跑，请稍候"}'; exit 0; }
+		nohup sh -c '
+			NAME="$1"
+			SEC=$(cat /etc/mihomo/.secret 2>/dev/null)
+			curl -sS -m 60 -X PUT -H "Authorization: Bearer $SEC" \
+				"http://127.0.0.1:9090/providers/proxies/$NAME" >/dev/null 2>&1
+			/etc/mihomo/gen-config.sh >/dev/null 2>&1
+			/etc/init.d/mihomo restart
+			rm -rf /tmp/mihomo-ui-cache 2>/dev/null
+			rmdir /tmp/mihomo-sub-update.lock 2>/dev/null
+		' sh "$NAME" </dev/null >/dev/null 2>&1 &
+		logger -t mihomo-ui "手动更新订阅 $NAME"
+		echo '{"ok":true,"msg":"已开始更新订阅「'"$NAME"'」，约 10-30 秒后刷新查看结果"}'
+		exit 0
+		;;
+	mode)
+		case "$VAL" in
+			"") echo '{"ok":false,"msg":"缺少模式参数"}'; exit 0 ;;
+			*'"'*|*\\*) echo '{"ok":false,"msg":"非法模式"}'; exit 0 ;;
+		esac
+		code=$(api_put "/proxies/Proxy" "{\"name\":\"$VAL\"}")
+		if [ "$code" = "204" ] || [ "$code" = "200" ]; then
+			echo "{\"ok\":true,\"msg\":\"已切换到 $VAL\"}"
+		elif [ "$code" = "404" ]; then
+			echo '{"ok":false,"msg":"该分组不存在（订停止用后需重新生成配置）"}'
+		else
+			echo "{\"ok\":false,\"msg\":\"切换失败（HTTP ${code:-timeout}）\"}"
+		fi
+		exit 0
+		;;
+	global_mode)
+		case "$VAL" in
+			rule|global) ;;
+			*) echo '{"ok":false,"msg":"非法模式（rule/global）"}'; exit 0 ;;
+		esac
+		code=$(api_put "/configs" "{\"mode\":\"$VAL\"}")
+		if [ "$code" = "204" ] || [ "$code" = "200" ]; then
+			echo "{\"ok\":true,\"msg\":\"全局模式已切换为 $VAL\"}"
+		else
+			echo "{\"ok\":false,\"msg\":\"切换失败（HTTP ${code:-timeout}）\"}"
+		fi
+		exit 0
+		;;
+	region_add)
+		NAME=$(sanitize "$NAME")
+		REGEX=$(urldecode "$URL")
+		[ -z "$NAME" ] && { echo '{"ok":false,"msg":"地区名不能为空"}'; exit 0; }
+		[ -z "$REGEX" ] && { echo '{"ok":false,"msg":"正则不能为空"}'; exit 0; }
+		grep -q "^$NAME|" "$REGIONS" 2>/dev/null && { echo '{"ok":false,"msg":"同名地区已存在"}'; exit 0; }
+		printf '%s|%s\n' "$NAME" "$REGEX" >> "$REGIONS"
+		logger -t mihomo-ui "新增地区: $NAME"
+		echo '{"ok":true,"msg":"已添加，需重新生成配置生效"}'
+		exit 0
+		;;
+	region_del)
+		NAME=$(sanitize "$NAME")
+		grep -q "^$NAME|" "$REGIONS" 2>/dev/null || { echo '{"ok":false,"msg":"地区不存在"}'; exit 0; }
+		grep -v "^$NAME|" "$REGIONS" > "$REGIONS.tmp" && mv -f "$REGIONS.tmp" "$REGIONS"
+		logger -t mihomo-ui "删除地区: $NAME"
+		echo '{"ok":true,"msg":"已删除，需重新生成配置生效"}'
+		exit 0
+		;;
+	backup)
+		if ps w 2>/dev/null | grep -q "[u]sr/sbin/mihomo-backup"; then
+			echo '{"ok":false,"msg":"已有备份任务在跑，请稍候"}'
+		else
+			nohup sh -c '/usr/sbin/mihomo-backup >>/tmp/mihomo-backup.log 2>&1' </dev/null >/dev/null 2>&1 &
+			logger -t mihomo-ui "手动触发备份"
+			echo '{"ok":true,"msg":"已开始备份（约几秒），完成后下方列表可见"}'
+		fi
+		exit 0
+		;;
+	backup_del)
+		NAME=$(urldecode "$NAME")
+		case "$NAME" in
+			mihomo-backup-*.tgz) ;;
+			*) echo '{"ok":false,"msg":"非法文件名"}'; exit 0 ;;
+		esac
+		if rm -f "/root/$NAME" 2>/dev/null; then
+			echo '{"ok":true,"msg":"已删除"}'
+			logger -t mihomo-ui "删除备份: $NAME"
+		else
+			echo '{"ok":false,"msg":"删除失败"}'
+		fi
+		exit 0
+		;;
+	backup_restore)
+		NAME=$(basename "$(urldecode "$NAME")")
+		case "$NAME" in
+			mihomo-backup-*.tgz) ;;
+			*) echo '{"ok":false,"msg":"非法文件名"}'; exit 0 ;;
+		esac
+		[ -f "/root/$NAME" ] || { echo '{"ok":false,"msg":"备份不存在"}'; exit 0; }
+		if ps w 2>/dev/null | grep -q "[u]sr/sbin/mihomo-backup"; then
+			echo '{"ok":false,"msg":"已有备份/恢复任务在跑，请稍候"}'
+			exit 0
+		fi
+		# 后台恢复：会停/启 mihomo，恢复后按 disabled 标记对齐 DNS 链，避免全屋 DNS 挂
+		nohup sh -c "/usr/sbin/mihomo-backup restore '/root/$NAME' >>/tmp/mihomo-backup.log 2>&1; if [ -f /etc/mihomo/disabled ]; then /usr/sbin/mihomo-switch off >/dev/null 2>&1; else /usr/sbin/mihomo-switch on >/dev/null 2>&1 || { rm -f /etc/mihomo/disabled; /etc/init.d/mihomo start >/dev/null 2>&1; }; fi" </dev/null >/dev/null 2>&1 &
+		logger -t mihomo-ui "从备份恢复: $NAME"
+		echo '{"ok":true,"msg":"已开始恢复（约 10-20 秒，代理与 DNS 会短暂重启）"}'
+		exit 0
+		;;
+	close_domain)
+		# 关闭某域名的全部连接（某域名卡死时一键断开）：遍历 /connections 匹配 domain/host
+		# 域名直接传给 jq --arg（安全传参，无需消毒；含横线的域名也能正常匹配）
+		DOMAIN=$(urldecode "$NAME")
+		[ -z "$DOMAIN" ] && { echo '{"ok":false,"msg":"缺少域名"}'; exit 0; }
+		n=0
+		raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/connections" 2>/dev/null)
+		case "$raw" in
+			\{*)
+				tf=$(mktemp 2>/dev/null) || tf=/tmp/mihomo-cd-$$.tmp
+				printf '%s' "$raw" | jq -r --arg d "$DOMAIN" \
+					'[.connections[] | select(((.metadata.domain // .metadata.host // "") | ascii_downcase) | contains($d | ascii_downcase)) | .id] | .[]' > "$tf" 2>/dev/null
+				while IFS= read -r cid; do
+					[ -z "$cid" ] && continue
+					code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X DELETE \
+						-H "Authorization: Bearer $(secret)" "$API/connections/$cid" 2>/dev/null)
+					[ "$code" = "204" ] || [ "$code" = "200" ] && n=$((n+1))
+				done < "$tf"
+				rm -f "$tf"
+				;;
+		esac
+		echo "{\"ok\":true,\"msg\":\"已关闭 $n 条匹配连接\"}"
+		exit 0
+		;;
+	close_conn)
+		# 关闭单条连接：DELETE /connections/:id
+		CID=$(urldecode "$NAME")
+		[ -z "$CID" ] && { echo '{"ok":false,"msg":"缺少连接 ID"}'; exit 0; }
+		code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X DELETE \
+			-H "Authorization: Bearer $(secret)" "$API/connections/$CID" 2>/dev/null)
+		[ "$code" = "204" ] || [ "$code" = "200" ] && echo '{"ok":true}' || echo '{"ok":false,"msg":"关闭失败（HTTP '"$code"'）"}'
+		exit 0
+		;;
+	testurl)
+		DURL=$(urldecode "$URL")
+		SURL=$(urldecode "$VAL")
+		case "$DURL" in
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"延迟测试链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		case "$SURL" in
+			*'?'*) echo '{"ok":false,"msg":"下载测速链接不要带查询串（?bytes 会自动追加）"}'; exit 0 ;;
+			http://*|https://*) ;;
+			*) echo '{"ok":false,"msg":"下载测速链接必须以 http:// 或 https:// 开头"}'; exit 0 ;;
+		esac
+		printf '%s\n%s\n' "$DURL" "$SURL" > "$TESTURL"
+		logger -t mihomo-ui "测试端点已更新"
+		echo '{"ok":true,"msg":"已保存（延迟/测速测试立即生效）"}'
+		exit 0
+		;;
+	secret)
+		SEC=$(urldecode "$URL")
+		case "$SEC" in
+			""|*[!A-Za-z0-9_.-]*) echo '{"ok":false,"msg":"密钥只能用字母数字和 _ . -"}'; exit 0 ;;
+		esac
+		[ ${#SEC} -lt 8 ] && { echo '{"ok":false,"msg":"密钥至少 8 位"}'; exit 0; }
+		printf '%s' "$SEC" > /etc/mihomo/.secret
+		chmod 600 /etc/mihomo/.secret
+		;;
+	*)
+		echo '{"ok":false,"msg":"未知操作"}'; exit 0 ;;
+	esac
+
+	# 订阅变更后重新生成配置并重启
+	if [ -x "$GEN" ]; then
+		out=$("$GEN" 2>&1)
+		case "$out" in
+			*"config OK"*)
+				nohup sh -c '/etc/init.d/mihomo restart' </dev/null >/dev/null 2>&1 &
+				echo '{"ok":true,"msg":"已保存，服务正在重启（约 5 秒）"}'
+				;;
+			*)
+				detail=$(printf '%s' "$out" | tail -2 | tr '\n' ' ')
+				echo "{\"ok\":false,\"msg\":\"配置校验失败：$(json_escape \"$detail\")\"}"
+				;;
+		esac
+	else
+		echo '{"ok":false,"msg":"缺少生成脚本 gen-config.sh"}'
+	fi
+	exit 0
+fi
+
+# ---------- GET ----------
+# 取机场上报的流量信息（upload/download/total/expire）。
+# ⚠️ 必须 -L：Matcha 等机场订阅是 301 跳转，不跟随就完全拿不到 subscription-userinfo 头。
+# 结果缓存 10 分钟（同一 URL），避免每次打开管理页都逐条请求机场（每条最长 8s）。
+fetch_userinfo() {
+	CD=/tmp/mihomo-ui-cache
+	mkdir -p "$CD" 2>/dev/null
+	cf="$CD/$(printf '%s' "${2:-x}" | tr -c 'A-Za-z0-9_.-' '_')"
+	if [ -f "$cf" ]; then
+		ts=$(date -r "$cf" +%s 2>/dev/null)
+		nurl=$(sed -n '1p' "$cf" 2>/dev/null)
+		if [ -n "$ts" ] && [ "$nurl" = "$1" ] && [ $(( $(date +%s) - ts )) -lt 600 ]; then
+			sed -n '2p' "$cf"
+			return 0
+		fi
+	fi
+	ui=$(curl -s -L -D - -o /dev/null -m 8 -H "User-Agent: clash.meta" -H "Accept: */*" "$1" 2>/dev/null \
+		| sed -n 's/^[Ss]ubscription-[Uu]serinfo:[[:space:]]*//p' | tail -1 | tr -d '\r')
+	if [ -n "$ui" ]; then
+		printf '%s\n%s\n' "$1" "$ui" > "$cf" 2>/dev/null
+	fi
+	printf '%s' "$ui"
+}
+fmt_bytes() {
+	awk -v b="$1" 'BEGIN{if(b==""){print "";exit}
+		if(b>=1073741824) printf "%.1fGB", b/1073741824;
+		else if(b>=1048576) printf "%.0fMB", b/1048576;
+		else printf "%.0fKB", b/1024}'
+}
+
+case "$QUERY_STRING" in
+info=1)
+	IP=$(uci -q get network.lan.ipaddr)
+	printf '{"backend":"http://%s:9090","secret":"%s","max":%s,"count":%s}\n' \
+		"${IP:-192.168.9.1}" "$(secret)" "$MAX_SUBS" "$(count_subs)"
+	exit 0 ;;
+proxy=1)
+	if [ -f /etc/mihomo/disabled ]; then en=0; else en=1; fi
+	run=0
+	/etc/init.d/mihomo status 2>&1 | grep -q "^running" && run=1
+	printf '{"enabled":%s,"running":%s}\n' "$en" "$run"
+	exit 0 ;;
+adblock=1)
+	en=$(cat /etc/mihomo/adblock.enabled 2>/dev/null || echo 1)
+	[ "$en" = "0" ] || en=1
+	rules=/etc/mihomo/rules/anti-ad.txt
+	cnt=0; upd="-"
+	[ -f "$rules" ] && { cnt=$(wc -l < "$rules" 2>/dev/null || echo 0); upd=$(date -r "$rules" '+%F %H:%M' 2>/dev/null || echo -); }
+	lt="-"; ls_="-"; ll=0; lsrc=""; lm=""
+	if [ -f /etc/mihomo/rules/adblock.state ]; then
+		IFS='|' read -r lt ls_ ll lsrc lm < /etc/mihomo/rules/adblock.state
+	fi
+	running=0
+	ps w 2>/dev/null | grep -q "[a]dblock-update" && running=1
+	cron=$(grep -h "adblock-update" /etc/crontabs/root 2>/dev/null | head -1 | sed 's/[[:space:]]*\/usr.*//')
+	printf '{"enabled":%s,"count":%s,"updated":"%s","running":%s,"cron":"%s","last_time":"%s","last_status":"%s","last_lines":%s,"last_source":"%s","last_msg":"%s"}\n' \
+		"$en" "$cnt" "$upd" "$running" "$(json_escape "$cron")" "$(json_escape "$lt")" "$(json_escape "$ls_")" "${ll:-0}" "$(json_escape "$lsrc")" "$(json_escape "$lm")"
+	exit 0 ;;
+status=1)
+	ver=$(curl -sS -m 5 -H "Authorization: Bearer $(secret)" "$API/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+	[ -z "$ver" ] && ver="-"
+	mem=0
+	memraw=$(curl -sS -m 5 -H "Authorization: Bearer $(secret)" "$API/memory" 2>/dev/null | sed -n 's/.*"inuse":\([0-9]*\).*/\1/p' | tail -1)
+	[ -n "$memraw" ] && mem=$((memraw / 1048576))
+	tot=$(grep -m1 '^MemTotal:' /proc/meminfo 2>/dev/null | awk '{printf "%d", $2/1024}')
+	up=0
+	pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
+	if [ -n "$pid" ] && [ -r "/proc/$pid/stat" ]; then
+		st=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)
+		boot=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
+		[ -n "$st" ] && [ -n "$boot" ] && up=$((boot - st / 100))
+		[ "$up" -lt 0 ] 2>/dev/null && up=0
+	fi
+	dnsup=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | head -1)
+	dnsok=0
+	if [ -f /etc/mihomo/disabled ]; then
+		[ -z "$dnsup" ] && dnsok=1
+	else
+		[ "$dnsup" = "127.0.0.1#1053" ] && dnsok=1
+	fi
+	gmode=$(grep -m1 '^mode:' /etc/mihomo/config.yaml 2>/dev/null | sed 's/.*mode: //')
+	[ -z "$gmode" ] && gmode="rule"
+	printf '{"version":"%s","memMB":%s,"memTotalMB":%s,"uptime":%s,"dnsUpstream":"%s","dnsOK":%s,"mode":"%s"}\n' \
+		"$(json_escape "$ver")" "$mem" "${tot:-0}" "$up" "$(json_escape "$dnsup")" "$dnsok" "$(json_escape "$gmode")"
+	exit 0 ;;
+rules=1)
+	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/rules" 2>/dev/null)
+	case "$raw" in
+		\{*)
+			printf '%s\n' "$raw" | jq -c '[.rules[] | {name:(if .type=="RuleSet" then .payload elif .type=="Match" then "MATCH" elif .type=="GeoIP" then "GEOIP,"+.payload else .type+","+(.payload|tostring) end), proxy:.proxy, hits:(.extra.hitCount//0), misses:(.extra.missCount//0)}]' 2>/dev/null ;;
+		*) echo '[]' ;;
+	esac
+	exit 0 ;;
+exitip=1)
+	geo() {
+		for u in https://api.ip.sb/geoip https://ipinfo.io/json; do
+			out=$(curl -sS -m 8 "$@" "$u" 2>/dev/null)
+			ip=$(printf '%s' "$out" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p')
+			[ -n "$ip" ] || continue
+			cc=$(printf '%s' "$out" | sed -n 's/.*"country":"\([^"]*\)".*/\1/p')
+			printf '%s|%s' "$ip" "${cc:--}"
+			return
+		done
+		printf '%s|%s' '-|-'
+	}
+	if [ -f /etc/mihomo/disabled ]; then
+		d=$(geo); p="-"
+	else
+		d="-"; p=$(geo -x http://127.0.0.1:7890)
+	fi
+	printf '{"direct":"%s","proxy":"%s"}\n' "$(json_escape "$d")" "$(json_escape "$p")"
+	exit 0 ;;
+netlag=1)
+	px=""
+	[ -f /etc/mihomo/disabled ] || px="-x http://127.0.0.1:7890"
+	set -- "Google|https://www.google.com/generate_204" "Cloudflare|https://cp.cloudflare.com/" "GitHub|https://github.com"
+	items=""; sum="0"; cnt=0
+	for pair in "$@"; do
+		name="${pair%%|*}"; url="${pair##*|}"
+		t=$(curl -sS -m 10 -o /dev/null -w '%{time_total}' $px "$url" 2>/dev/null)
+		case "$t" in ''|*[!0-9.]*) t=-1 ;; esac
+		tms=$(awk -v t="$t" 'BEGIN{printf "%.0f", t*1000}')
+		[ -n "$items" ] && items="$items,"
+		items="$items{\"name\":\"$name\",\"ms\":$tms}"
+		if [ "$t" != "-1" ]; then
+			sum=$(awk -v a="$sum" -v t="$t" 'BEGIN{printf "%.3f", a+t}')
+			cnt=$((cnt+1))
+		fi
+	done
+	avg=$([ "$cnt" -gt 0 ] && awk -v s="$sum" -v c="$cnt" 'BEGIN{printf "%.0f", s*1000/c}' || echo -1)
+	printf '{"avg":%s,"items":[%s]}\n' "${avg:--1}" "$items"
+	exit 0 ;;
+connections=1)
+	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/connections" 2>/dev/null)
+	case "$raw" in
+		\{*)
+			printf '%s\n' "$raw" | jq -c '{
+				total: (.connections | length),
+				downloadTotal: .downloadTotal,
+				uploadTotal: .uploadTotal,
+				connections: [.connections[:50][] | {
+					id: .id,
+					domain: (.metadata.domain // .metadata.host // .metadata.destinationIP // ""),
+					sourceIP: .metadata.sourceIP,
+					proxy: (.proxy // "-"),
+					rule: .rule,
+					rulePayload: .rulePayload,
+					upload: .upload,
+					download: .download
+				}]
+			}' 2>/dev/null ;;
+		*) echo '{"total":0,"connections":[]}' ;;
+	esac
+	exit 0 ;;
+nodestats=1)
+	printf '['
+	first=1
+	for f in /etc/mihomo/providers/*.yaml; do
+		[ -f "$f" ] || continue
+		name=$(basename "$f" .yaml)
+		total=$(grep -c '^[[:space:]]*-[[:space:]]*name:' "$f" 2>/dev/null || echo 0)
+		[ "$first" -eq 0 ] && printf ','
+		first=0
+		printf '{"name":"%s","total":%s}' "$(json_escape "$name")" "$total"
+	done
+	printf ']\n'
+	exit 0 ;;
+nodetail=*)
+	# 提取节点名：?nodetail=<urlencoded name>
+	raw=$(printf '%s' "$QUERY_STRING" | sed -n 's/^nodetail=//p')
+	NAME=$(urldecode "$raw")
+	[ -z "$NAME" ] && { echo '{}'; exit 0; }
+	detail=$(curl -sS -m 6 -H "Authorization: Bearer $(secret)" "$API/proxies/$NAME" 2>/dev/null)
+	case "$detail" in
+		\{*)
+			printf '%s\n' "$detail" | jq -c '{
+				name: .name,
+				type: .type,
+				server: .server,
+				port: .port,
+				udp: .udp,
+				network: .network,
+				encrypted: .encrypted,
+				tls: .tls // false
+			}' 2>/dev/null ;;
+		*) echo '{}' ;;
+	esac
+	exit 0 ;;
+verify=*)
+	# 分流验证：输入域名，分别经代理和直连测试
+	domain=$(printf '%s' "$QUERY_STRING" | sed -n 's/^verify=//p')
+	domain=$(urldecode "$domain")
+	[ -z "$domain" ] && { echo '{"ok":false,"msg":"缺少域名"}'; exit 0; }
+	# 补协议
+	case "$domain" in
+		http://*|https://*) ;;
+		*) domain="https://$domain" ;;
+	esac
+	# 经代理测
+	p_code=$(curl -sS -m 10 -x http://127.0.0.1:7890 -o /dev/null -w '%{http_code}' "$domain" 2>/dev/null)
+	p_ms=$(curl -sS -m 10 -x http://127.0.0.1:7890 -o /dev/null -w '%{time_total}' "$domain" 2>/dev/null)
+	# 直连测
+	d_code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$domain" 2>/dev/null)
+	d_ms=$(curl -sS -m 10 -o /dev/null -w '%{time_total}' "$domain" 2>/dev/null)
+	[ -z "$p_code" ] && p_code=000
+	[ -z "$d_code" ] && d_code=000
+	[ -z "$p_ms" ] && p_ms=0
+	[ -z "$d_ms" ] && d_ms=0
+	printf '{"ok":true,"proxy":"%s","proxy_ms":"%s","direct":"%s","direct_ms":"%s"}\n' \
+		"$(json_escape "$p_code")" "$(json_escape "$p_ms")" "$(json_escape "$d_code")" "$(json_escape "$d_ms")"
+	exit 0 ;;
+regions=1)
+	printf '['
+	first=1
+	if [ -f "$REGIONS" ]; then
+		while IFS='|' read -r name regex; do
+			[ -z "$name" ] && continue
+			case "$name" in \#*) continue;; esac
+			[ "$first" -eq 0 ] && printf ','
+			first=0
+			printf '{"name":"%s","regex":"%s"}' "$(json_escape "$name")" "$(json_escape "$regex")"
+		done < "$REGIONS"
+	fi
+	printf ']\n'
+	exit 0 ;;
+tuninfo=1)
+	exclude=0
+	[ -f /etc/mihomo/config.yaml ] && exclude=$(grep -c "^[[:space:]]*- '[0-9]" /etc/mihomo/config.yaml 2>/dev/null || echo 0)
+	geoip_size=0; geoip_upd="-"
+	if [ -f /etc/mihomo/geoip.metadb ]; then
+		geoip_size=$(du -k /etc/mihomo/geoip.metadb 2>/dev/null | awk '{print $1}')
+		geoip_upd=$(date -r /etc/mihomo/geoip.metadb '+%F %H:%M' 2>/dev/null || echo -)
+	fi
+	printf '{"excludeCount":%s,"geoipSizeKB":%s,"geoipUpdated":"%s"}\n' "$exclude" "${geoip_size:-0}" "$(json_escape "$geoip_upd")"
+	exit 0 ;;
+logs=1*)
+	# 支持 &q=关键词 过滤（忽略大小写固定字符串，grep -F 无注入风险，中文关键词可用）
+	q=$(printf '%s' "$QUERY_STRING" | sed -n 's/^logs=1&q=//p')
+	q=$(urldecode "$q")
+	printf '['
+	first=1
+	if [ -n "$q" ]; then
+		logread 2>/dev/null | grep -i "mihomo" | grep -iF -- "$q" | tail -30 | while IFS= read -r line; do
+			ts=$(printf '%s' "$line" | sed -n 's/^[A-Z][a-z][a-z] \([A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\).*/\1/p')
+			[ -z "$ts" ] && ts="-"
+			[ "$first" -eq 0 ] && printf ','
+			first=0
+			printf '{"time":"%s","msg":"%s"}' "$(json_escape "$ts")" "$(json_escape "$line")"
+		done
+	else
+		logread 2>/dev/null | grep -i "mihomo" | tail -30 | while IFS= read -r line; do
+			ts=$(printf '%s' "$line" | sed -n 's/^[A-Z][a-z][a-z] \([A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\).*/\1/p')
+			[ -z "$ts" ] && ts="-"
+			[ "$first" -eq 0 ] && printf ','
+			first=0
+			printf '{"time":"%s","msg":"%s"}' "$(json_escape "$ts")" "$(json_escape "$line")"
+		done
+	fi
+	printf ']\n'
+	exit 0 ;;
+backup_list=1)
+	printf '['
+	first=1
+	for f in $(ls -1t /root/mihomo-backup-*.tgz 2>/dev/null | head -5); do
+		sz=$(du -k "$f" 2>/dev/null | awk '{print $1}')
+		[ "$first" -eq 0 ] && printf ','
+		first=0
+		printf '{"name":"%s","sizeKB":%s}' "$(basename "$f")" "${sz:-0}"
+	done
+	printf ']\n'
+	exit 0 ;;
+testurl=1)
+	read_test_urls
+	printf '{"delay":"%s","speed":"%s"}\n' "$(json_escape "$delay_url")" "$(json_escape "$speed_url")"
+	exit 0 ;;
+mode=1)
+	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/proxies/Proxy" 2>/dev/null)
+	now=$(printf '%s' "$raw" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')
+	[ -z "$now" ] && now="unknown"
+	groups=""
+	for g in $(grep '^  - name: ' /etc/mihomo/config.yaml 2>/dev/null | sed 's/.*name: //'); do
+		[ "$g" = "Proxy" ] && continue
+		[ -n "$groups" ] && groups="$groups,"
+		groups="$groups\"$(json_escape "$g")\""
+	done
+	printf '{"mode":"%s","groups":[%s]}\n' "$(json_escape "$now")" "$groups"
+	exit 0 ;;
+delay=1)
+	read_test_urls
+	du=$(printf '%s' "$delay_url" | sed 's/&/%26/g')
+	raw=$(curl -sS -m 25 -H "Authorization: Bearer $(secret)" \
+		"$API/group/Proxy/delay?url=$du&timeout=3000" 2>/dev/null)
+	case "$raw" in
+		\{*)
+			subs="{}"
+			prox=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/proxies" 2>/dev/null)
+			case "$prox" in
+				\{*) subs=$(printf '%s' "$prox" | jq -c '[.proxies | to_entries[] | select(.key|startswith("sub-")) | .value.all[]? as $n | {key:$n, value:.key}] | from_entries' 2>/dev/null) ;;
+			esac
+			[ -z "$subs" ] && subs="{}"
+			printf '{"ok":true,"delays":%s,"subs":%s}\n' "$raw" "$subs" ;;
+		*) echo '{"ok":false,"msg":"延迟测试失败（mihomo API 无响应）"}' ;;
+	esac
+	exit 0 ;;
+speedtest=1)
+	SECRET=$(secret)
+	cur=$(curl -sS -m 6 -H "Authorization: Bearer $SECRET" "$API/proxies/Proxy" 2>/dev/null | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')
+	[ -z "$cur" ] && cur="-"
+	bps=0
+	if [ "$cur" != "-" ]; then
+		read_test_urls
+		bps=$(curl -sL -x http://127.0.0.1:7890 -o /dev/null -m 10 -w '%{speed_download}' --max-time 8 "$speed_url?bytes=3000000" 2>/dev/null)
+		[ -z "$bps" ] && bps=0
+	fi
+	# mihomo 服务端并行测全部节点（~3s），awk 聚合按订阅取 min delay
+	read_test_urls
+	du=$(printf '%s' "$delay_url" | sed 's/&/%26/g')
+	delays=$(curl -sS -m 15 -H "Authorization: Bearer $SECRET" "$API/group/Proxy/delay?url=$du&timeout=3000" 2>/dev/null)
+	prox=$(curl -sS -m 6 -H "Authorization: Bearer $SECRET" "$API/proxies" 2>/dev/null)
+	case "$delays" in
+		\{*)
+			tf=$(mktemp 2>/dev/null) || tf=/tmp/mihomo-st-$$.tmp
+			tf2="${tf}.sub"
+			printf '%s' "$delays" | jq -r 'to_entries[] | "\(.key)|\(.value)"' 2>/dev/null > "$tf"
+			printf '%s' "$prox" | jq -r '.proxies | to_entries[] | select(.key|startswith("sub-")) | .key as $sub | .value.all // [] | .[] | "\($sub)|\(.)"' 2>/dev/null > "$tf2"
+			groups=$(awk -F'|' '
+				NR==FNR { delay[$1]=$2; next }
+				{ sub_name=$1; node=$2; seen[sub_name]=1; if (delay[node]+0 > 0) { if (!(sub_name in min) || delay[node]+0 < min[sub_name]) min[sub_name]=delay[node] } }
+				END { for (s in seen) { d = (s in min) ? min[s] : -1; printf "%s|%d,", s, d } }
+			' "$tf" "$tf2" 2>/dev/null)
+			rm -f "$tf" "$tf2"
+			gj=""; first=1
+			OIFS="$IFS"; IFS=','
+			for part in $groups; do
+				[ -z "$part" ] && continue
+				sname="${part%%|*}"; sdelay="${part##*|}"
+				[ "$first" -eq 0 ] && gj="$gj,"
+				first=0
+				gj="$gj{\"name\":\"$(json_escape "${sname#sub-}")\",\"delay\":$sdelay}"
+			done
+			IFS="$OIFS"
+			printf '{"current":"%s","bps":%s,"groups":[%s]}\n' "$(json_escape "$cur")" "$bps" "$gj"
+			;;
+		*) printf '{"current":"%s","bps":%s,"groups":[]}\n' "$(json_escape "$cur")" "$bps" ;;
+	esac
+	exit 0 ;;
+speed=1*)
+	NODE=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^node=//p' | head -1)
+	NODE=$(urldecode "$NODE")
+	BYTES=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^bytes=//p' | head -1)
+	case "$BYTES" in ''|*[!0-9]*) BYTES=3000000 ;; esac
+	[ "$BYTES" -gt 20000000 ] 2>/dev/null && BYTES=20000000
+	LOCK=/tmp/mihomo-speed.lock
+	mkdir "$LOCK" 2>/dev/null || { echo '{"ok":false,"msg":"已有测速任务在运行"}'; exit 0; }
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+	raw=$(curl -sS -m 8 -H "Authorization: Bearer $(secret)" "$API/proxies/Proxy" 2>/dev/null)
+	PREV=$(printf '%s' "$raw" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')
+	[ -z "$NODE" ] && NODE="$PREV"
+	[ -z "$NODE" ] && { echo '{"ok":false,"msg":"缺少节点名，且读不到当前出口"}'; exit 0; }
+
+	CHANGED=0
+	if [ -n "$PREV" ] && [ "$NODE" != "$PREV" ]; then
+		code=$(api_put "/proxies/Proxy" "{\"name\":\"$(json_escape "$NODE")\"}")
+		case "$code" in
+			204|200) CHANGED=1; sleep 1 ;;
+			*) echo "{\"ok\":false,\"msg\":\"切换节点失败（HTTP ${code:-timeout}）\"}"; exit 0 ;;
+		esac
+	fi
+
+	read_test_urls
+	OUT=$(curl -sS -m 30 -x http://127.0.0.1:7890 -o /dev/null \
+		-w '%{size_download} %{time_total}' \
+		"$speed_url?bytes=$BYTES" 2>/dev/null)
+	if [ "$CHANGED" = "1" ] && [ -n "$PREV" ]; then
+		api_put "/proxies/Proxy" "{\"name\":\"$(json_escape "$PREV")\"}" >/dev/null 2>&1
+	fi
+
+	set -- $OUT
+	SIZE=${1:-0}; SECS=${2:-0}
+	case "$SIZE" in ''|*[!0-9]*) SIZE=0 ;; esac
+	if [ "$SIZE" -gt 0 ]; then
+		MBPS=$(awk -v b="$SIZE" -v s="$SECS" 'BEGIN{ if (s>0) printf "%.1f", b*8/1000000/s; else print "0.0" }')
+		printf '{"ok":true,"node":"%s","bytes":%s,"seconds":%s,"mbps":%s}\n' \
+			"$(json_escape "$NODE")" "$SIZE" "$SECS" "$MBPS"
+	else
+		echo '{"ok":false,"msg":"测速失败（下载超时或节点不可用）"}'
+	fi
+	exit 0 ;;
+esac
+
+# 默认：订阅列表（含最后更新/已用/总量/剩余/到期）
+printf '['
+first=1
+while IFS='|' read -r n u e; do
+	[ -z "$n" ] && continue
+	[ -z "$e" ] && e=1
+	upd=""; nxt=""
+	PF=/etc/mihomo/providers/$n.yaml
+	if [ -f "$PF" ]; then
+		ts=$(date -r "$PF" +%s 2>/dev/null)
+		[ -n "$ts" ] && { upd=$(date -d "@$ts" '+%m-%d %H:%M' 2>/dev/null); nxt=$(date -d "@$((ts+3600))" '+%m-%d %H:%M' 2>/dev/null); }
+	fi
+	rem=""; exp=""; expd=""; used_s=""; tot_s=""; pct=""; dl_s=""; up_s=""
+	ui=$(fetch_userinfo "$u" "$n")
+	if [ -n "$ui" ]; then
+		up=$(printf '%s' "$ui" | sed -n 's/.*upload=\([0-9]*\).*/\1/p')
+		dl=$(printf '%s' "$ui" | sed -n 's/.*download=\([0-9]*\).*/\1/p')
+		tot=$(printf '%s' "$ui" | sed -n 's/.*total=\([0-9]*\).*/\1/p')
+		ex=$(printf '%s' "$ui" | sed -n 's/.*expire=\([0-9]*\).*/\1/p')
+		if [ -n "$tot" ] && [ "$tot" -gt 0 ] 2>/dev/null; then
+			usedb=$(( ${up:-0} + ${dl:-0} )); remain=$(( tot - usedb )); [ "$remain" -lt 0 ] && remain=0
+			used_s=$(fmt_bytes "$usedb"); tot_s=$(fmt_bytes "$tot"); rem=$(fmt_bytes "$remain")
+			pct=$(( usedb * 100 / tot ))
+			dl_s=$(fmt_bytes "${dl:-0}"); up_s=$(fmt_bytes "${up:-0}")
+		fi
+		if [ -n "$ex" ] && [ "$ex" -gt 0 ] 2>/dev/null; then
+			exp=$(date -d "@$ex" '+%Y-%m-%d' 2>/dev/null)
+			left=$(( (ex - $(date +%s)) / 86400 )); [ "$left" -lt 0 ] && left=0
+			expd="$left"
+		fi
+	fi
+	[ "$first" -eq 0 ] && printf ','
+	first=0
+	printf '{"name":"%s","url":"%s","enabled":%s,"updated":"%s","next":"%s","used":"%s","total":"%s","remain":"%s","usedpct":"%s","down":"%s","up":"%s","expire":"%s","expiredays":"%s"}' \
+		"$(json_escape "$n")" "$(json_escape "$u")" "$e" "$(json_escape "$upd")" "$(json_escape "$nxt")" \
+		"$(json_escape "$used_s")" "$(json_escape "$tot_s")" "$(json_escape "$rem")" "$(json_escape "$pct")" \
+		"$(json_escape "$dl_s")" "$(json_escape "$up_s")" \
+		"$(json_escape "$exp")" "$(json_escape "$expd")"
+done < "$SUBS"
+printf ']\n'
