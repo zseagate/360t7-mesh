@@ -425,7 +425,7 @@ metacubexd v1.278.1 的 `wRaCi-60.js` 在**没有配置 endpoint** 时有两个 
 12. **升级内核空间坑**：**运行中的 mihomo 进程持有旧内核文件，`rm` 后空间不释放**（`exe=/usr/bin/mihomo.old (deleted)`），overlay 仍满 → 必须先 `mihomo stop` 释放空间才能替换（升级短暂断代理 1-2 分钟）。
 <<<<<<< HEAD
 13. **面板版本标签**（metacubexd `index.html` 注入）：匹配版本号时**必须跳过 `script/style` 内文本**
-14. **IPv6 NAT 缺失**：fw3 不自动生成 masq_i6，需手动写 `/etc/firewall.user` 的 `ip6tables` 规则；`iptables` 对 IPv6 地址掩码报 `invalid mask '48'`，**必须用 `ip6tables`**。部署时 install.sh 已固化此步，手工改过则下次重装可能丢失。（否则 `Version:"1.276.0"` 在 config script 里被误扫）；面板有 service worker 缓存，改后需**硬刷新**。
+14. **IPv6 NAT 缺失**：fw3 不自动生成 masq_i6，需手动写 `/etc/firewall.user` 的 `ip6tables` 规则；`iptables` 对 IPv6 地址掩码报 `invalid mask '48'`，**必须用 `ip6tables`**。部署时 install.sh 已固化此步，手工改过则下次重装可能丢失。
 =======
 13. **面板版本标签**（metacubexd `index.html` 注入）：匹配版本号时**必须跳过 `script/style` 内文本**（否则 `Version:"1.276.0"` 在 config script 里被误扫）；面板有 service worker 缓存，改后需**硬刷新**。
 >>>>>>> origin/master
